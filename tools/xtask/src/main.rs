@@ -26,6 +26,10 @@ const BOOT_TESTS: &[&str] = &[
     "ipc.capabilities",
     "ipc.blocking",
     "user.ramfs",
+    "recovery.fault_notification",
+    "recovery.restart",
+    "recovery.continuity",
+    "recovery.restart_limit",
     "boot.ready",
 ];
 
@@ -333,9 +337,16 @@ impl Project {
 }
 
 fn program_names(test: bool) -> impl Iterator<Item = &'static str> {
-    ["init", "peer", "ramfs"]
-        .into_iter()
-        .chain(["worker", "probe"].into_iter().filter(move |_| test))
+    [
+        "init",
+        "peer",
+        "ramfs",
+        "supervisor",
+        "service",
+        "heartbeat",
+    ]
+    .into_iter()
+    .chain(["worker", "probe"].into_iter().filter(move |_| test))
 }
 
 fn validate(log: &str, code: Option<i32>, expected: &[&str]) -> Result<()> {

@@ -47,6 +47,7 @@ pub mod rights {
     pub const RECEIVE: u64 = 2;
     pub const DELEGATE: u64 = 4;
     pub const SPAWN: u64 = 8;
+    pub const MONITOR: u64 = 16;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,4 +89,21 @@ pub mod ramfs {
     pub const fn arguments(operation: u64, file: u8, word: u8) -> u64 {
         operation | ((file as u64) << 8) | ((word as u64) << 16)
     }
+}
+
+pub mod lifecycle {
+    pub const EXIT: u64 = 0x100;
+    pub const FAULT: u64 = 0x200;
+}
+
+/// Tags understood by the example supervisor, service and heartbeat.
+pub mod service {
+    pub const PING: u64 = 1;
+    pub const PONG: u64 = 2;
+    pub const FAIL: u64 = 3;
+    pub const HEARTBEAT: u64 = 4;
+    pub const PULSE: u64 = 5;
+    pub const STOP: u64 = 6;
+    pub const STOPPED: u64 = 7;
+    pub const RECOVERED: u64 = 8;
 }

@@ -45,6 +45,11 @@ pub fn endpoint() -> Result<u64, i64> {
 }
 
 #[cfg(target_os = "none")]
+pub fn monitor_endpoint() -> Result<u64, i64> {
+    handle_result(syscall(call::ENDPOINT, 1, 0, 0))
+}
+
+#[cfg(target_os = "none")]
 pub fn send(endpoint: u64, tag: u64, value: u64) -> Result<(), i64> {
     handle_result(syscall(call::SEND, endpoint, tag, value)).map(drop)
 }
@@ -73,13 +78,19 @@ pub fn duplicate(handle: u64, rights: u64) -> Result<u64, i64> {
 
 #[cfg(target_os = "none")]
 pub fn spawn(program: u64, grants: &[(u64, u64)]) -> Result<u64, i64> {
+    spawn_monitored(program, grants, 0)
+}
+
+#[cfg(target_os = "none")]
+pub fn spawn_monitored(program: u64, grants: &[(u64, u64)], monitor: u64) -> Result<u64, i64> {
     if grants.len() > abi::MAX_GRANTS {
         return Err(abi::error::INVALID);
     }
-    let mut words = [0u64; abi::MAX_GRANTS * 2];
+    let mut words = [0u64; 1 + abi::MAX_GRANTS * 2];
+    words[0] = monitor;
     for (index, &(handle, rights)) in grants.iter().enumerate() {
-        words[index * 2] = handle;
-        words[index * 2 + 1] = rights;
+        words[index * 2 + 1] = handle;
+        words[index * 2 + 2] = rights;
     }
     handle_result(syscall(
         call::SPAWN,

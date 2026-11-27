@@ -17,3 +17,8 @@ reclaimed. The last reference to any endpoint releases its slot. The
 test suite exercises FIFO ordering, sender identity, bounds, a blocked
 receive, rights violations, wrong object types, stale handles and
 cleanup on exit.
+
+Lifecycle endpoints reserve queue capacity for monitored children.
+User processes cannot send into those queues. When the receiver still
+exists, a reservation ensures one shutdown notification can be
+delivered even if earlier notifications have not been consumed.

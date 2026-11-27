@@ -6,6 +6,8 @@ struct Endpoint {
     owner: u64,
     closed: bool,
     refs: usize,
+    notification: bool,
+    reserved: usize,
     queue: [Message; QUEUE_DEPTH],
     head: usize,
     len: usize,
@@ -17,6 +19,7 @@ pub struct Ipc {
     pub woken: u64,
     pub sent: u64,
     pub rejected: u64,
+    pub notified: u64,
 }
 
 impl Ipc {
@@ -27,10 +30,11 @@ impl Ipc {
             woken: 0,
             sent: 0,
             rejected: 0,
+            notified: 0,
         }
     }
 
-    pub fn create(&mut self, owner: u64) -> Result<usize, i64> {
+    pub fn create(&mut self, owner: u64, notification: bool) -> Result<usize, i64> {
         let index = self
             .endpoints
             .iter()
@@ -40,6 +44,8 @@ impl Ipc {
             owner,
             closed: false,
             refs: 1,
+            notification,
+            reserved: 0,
             queue: [Message::default(); QUEUE_DEPTH],
             head: 0,
             len: 0,
@@ -81,6 +87,9 @@ impl Ipc {
         if endpoint.closed {
             return Err(error::CLOSED);
         }
+        if endpoint.notification {
+            return Err(error::DENIED);
+        }
         if endpoint.len == QUEUE_DEPTH {
             return Err(error::AGAIN);
         }
@@ -88,6 +97,45 @@ impl Ipc {
         endpoint.len += 1;
         self.sent += 1;
         Ok(())
+    }
+
+    pub fn reserve_notice(&mut self, index: usize) -> Result<(), i64> {
+        let endpoint = self.endpoints[index].as_mut().unwrap();
+        if !endpoint.notification {
+            return Err(error::WRONG_TYPE);
+        }
+        if endpoint.closed {
+            return Err(error::CLOSED);
+        }
+        if endpoint.len + endpoint.reserved == QUEUE_DEPTH {
+            return Err(error::AGAIN);
+        }
+        endpoint.reserved += 1;
+        endpoint.refs += 1;
+        Ok(())
+    }
+
+    pub fn cancel_notice(&mut self, index: usize) {
+        let endpoint = self.endpoints[index].as_mut().unwrap();
+        endpoint.reserved -= 1;
+        self.release(index);
+    }
+
+    pub fn notify(&mut self, index: usize, tag: u64, pid: u64) -> bool {
+        let endpoint = self.endpoints[index].as_mut().unwrap();
+        endpoint.reserved -= 1;
+        if endpoint.closed {
+            return false;
+        }
+        assert!(endpoint.len < QUEUE_DEPTH);
+        endpoint.queue[(endpoint.head + endpoint.len) % QUEUE_DEPTH] = Message {
+            sender: 0,
+            tag,
+            value: pid,
+        };
+        endpoint.len += 1;
+        self.notified += 1;
+        true
     }
 
     pub fn front(&self, index: usize) -> Result<Message, i64> {

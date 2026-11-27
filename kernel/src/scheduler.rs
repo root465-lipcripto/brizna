@@ -14,7 +14,7 @@ use crate::{
 };
 #[cfg(feature = "guest-test")]
 use brizna_abi::fixture;
-use brizna_abi::{self as abi, Message, call, error, rights};
+use brizna_abi::{self as abi, Message, call, error, lifecycle, rights};
 
 pub const START_VECTOR: u8 = 0x81;
 const SLOTS: usize = 8;
@@ -51,6 +51,7 @@ struct Process {
     ticks: u64,
     caps: Table,
     waiting: Option<Pending>,
+    monitor: Option<usize>,
 }
 
 struct Scheduler {
@@ -77,6 +78,7 @@ struct Test {
     progress: [u64; 2],
     faults: u8,
     faults_complete_at: u64,
+    service_faults: u64,
 }
 
 pub fn run(mut memory: Memory) {
@@ -105,24 +107,32 @@ pub fn run(mut memory: Memory) {
     let init = scheduler
         .spawn("init", Role::Init, u64::from(cfg!(feature = "guest-test")))
         .expect("init ELF");
-    let peer = Capability {
-        object: Object::Program(Program::Peer),
-        rights: rights::SPAWN | rights::DELEGATE,
-    };
-    let peer = scheduler
-        .grant(init, peer)
-        .expect("initial peer program cap");
-
-    let ramfs = Capability {
-        object: Object::Program(Program::Ramfs),
-        rights: rights::SPAWN,
-    };
-    let ramfs = scheduler
-        .grant(init, ramfs)
-        .expect("initial ramfs program cap");
-    let init_context = &mut scheduler.processes[init].as_mut().unwrap().regs;
-    init_context.rsi = peer;
-    init_context.rdx = ramfs;
+    let grants = [
+        (Program::Peer, rights::SPAWN),
+        (Program::Ramfs, rights::SPAWN),
+        (Program::Supervisor, rights::SPAWN),
+        (Program::Service, rights::SPAWN | rights::DELEGATE),
+        (Program::Heartbeat, rights::SPAWN | rights::DELEGATE),
+    ]
+    .map(|(program, rights)| {
+        scheduler
+            .grant(
+                init,
+                Capability {
+                    object: Object::Program(program),
+                    rights,
+                },
+            )
+            .expect("initial program capability")
+    });
+    let context = &mut scheduler.processes[init].as_mut().unwrap().regs;
+    [
+        context.rsi,
+        context.rdx,
+        context.rcx,
+        context.r8,
+        context.r9,
+    ] = grants;
     #[cfg(feature = "guest-test")]
     {
         let first = scheduler.spawn("worker", Role::Worker(0), 0).unwrap();
@@ -189,6 +199,12 @@ pub fn run(mut memory: Memory) {
         );
         crate::test_pass("ipc.blocking");
         crate::test_pass("user.ramfs");
+        assert_eq!(test.service_faults, 2);
+        assert_eq!(scheduler.ipc.notified, 2);
+        crate::test_pass("recovery.fault_notification");
+        crate::test_pass("recovery.restart");
+        crate::test_pass("recovery.continuity");
+        crate::test_pass("recovery.restart_limit");
     }
 }
 
@@ -222,6 +238,7 @@ impl Scheduler {
             ticks: 0,
             caps: Table::new(),
             waiting: None,
+            monitor: None,
         });
         Ok(slot)
     }
@@ -249,12 +266,17 @@ impl Scheduler {
         self.processes[slot].as_ref().unwrap().caps.get(handle)
     }
 
-    fn create_endpoint(&mut self, slot: usize) -> Result<i64, i64> {
+    fn create_endpoint(&mut self, slot: usize, kind: u64) -> Result<i64, i64> {
         let pid = self.processes[slot].as_ref().unwrap().pid;
-        let endpoint = self.ipc.create(pid)?;
+        let rights = match kind {
+            0 => rights::SEND | rights::RECEIVE | rights::DELEGATE,
+            1 => rights::MONITOR | rights::RECEIVE | rights::DELEGATE,
+            _ => return Err(error::INVALID),
+        };
+        let endpoint = self.ipc.create(pid, kind == 1)?;
         let capability = Capability {
             object: Object::Endpoint(endpoint),
-            rights: rights::SEND | rights::RECEIVE | rights::DELEGATE,
+            rights,
         };
         match self.grant(slot, capability) {
             Ok(handle) => Ok(handle as i64),
@@ -284,14 +306,23 @@ impl Scheduler {
         if count > abi::MAX_GRANTS as u64 {
             return Err(error::INVALID);
         }
-        let length = count as usize * 16;
-        let mut bytes = [0u8; abi::MAX_GRANTS * 16];
+        let length = 8 + count as usize * 16;
+        let mut bytes = [0u8; 8 + abi::MAX_GRANTS * 16];
         let parent = self.processes[slot].as_ref().unwrap();
         self.memory
             .copy_from_user(&parent.space, pointer, &mut bytes[..length])
             .map_err(|_| error::FAULT)?;
         let mut grants = [None; abi::MAX_GRANTS];
-        for (index, grant) in bytes[..length].chunks_exact(16).enumerate() {
+        let monitor_handle = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let monitor = if monitor_handle == 0 {
+            None
+        } else {
+            let cap = self.get(slot, monitor_handle)?;
+            let endpoint = cap.endpoint()?;
+            cap.with_right(rights::MONITOR)?;
+            Some(endpoint)
+        };
+        for (index, grant) in bytes[8..length].chunks_exact(16).enumerate() {
             let handle = u64::from_le_bytes(grant[..8].try_into().unwrap());
             let rights = u64::from_le_bytes(grant[8..].try_into().unwrap());
             grants[index] = Some(self.get(slot, handle)?.attenuate(rights)?);
@@ -299,7 +330,18 @@ impl Scheduler {
         if self.next_handle > i64::MAX as u64 + 1 - count {
             return Err(error::NO_MEMORY);
         }
-        let child = self.spawn(program.name(), Role::Program, 0)?;
+        if let Some(endpoint) = monitor {
+            self.ipc.reserve_notice(endpoint)?;
+        }
+        let child = match self.spawn(program.name(), Role::Program, 0) {
+            Ok(child) => child,
+            Err(error) => {
+                if let Some(endpoint) = monitor {
+                    self.ipc.cancel_notice(endpoint);
+                }
+                return Err(error);
+            }
+        };
         let mut args = [0; abi::MAX_GRANTS];
         for (index, cap) in grants.into_iter().flatten().enumerate() {
             args[index] = self.delegated(child, cap).expect("preflighted child cap");
@@ -311,6 +353,7 @@ impl Scheduler {
             process.regs.rdx,
             process.regs.rcx,
         ] = args;
+        process.monitor = monitor;
         Ok(process.pid as i64)
     }
 
@@ -418,6 +461,15 @@ impl Scheduler {
         self.processes[slot].take().expect("current process exists")
     }
 
+    fn publish_exit(&mut self, process: &Process, tag: u64) {
+        if let Some(endpoint) = process.monitor {
+            if self.ipc.notify(endpoint, tag, process.pid) {
+                self.wake(endpoint);
+            }
+            self.ipc.release(endpoint);
+        }
+    }
+
     fn dispose(&mut self, process: Process) {
         for endpoint in self.ipc.close_owned(process.pid).into_iter().flatten() {
             self.wake(endpoint);
@@ -500,11 +552,12 @@ impl Scheduler {
                     frame.rdi,
                     process.ticks
                 );
+                self.publish_exit(&process, lifecycle::EXIT | (frame.rdi & 0xff));
                 self.dispose(process);
                 return self.select(Some(slot));
             }
             call::ENDPOINT => {
-                let result = self.create_endpoint(slot);
+                let result = self.create_endpoint(slot, frame.rdi);
                 self.result(result)
             }
             call::SEND => {
@@ -563,25 +616,30 @@ impl Scheduler {
             address
         );
         #[cfg(feature = "guest-test")]
-        {
-            let Role::Probe(probe) = process.role else {
-                panic!("unexpected guest user fault")
-            };
-            let (expected_address, expected_error) = match probe {
-                1 => (fixture::KERNEL_TEXT, 5),
-                2 => (fixture::PRIVATE_PAGE, 4),
-                3 => (abi::STACK_TOP - (abi::STACK_PAGES + 1) * abi::PAGE_SIZE, 4),
-                _ => unreachable!(),
-            };
-            assert_eq!(
-                (frame.vector, frame.error, address),
-                (14, expected_error, expected_address)
-            );
-            self.test.faults |= 1 << (probe - 1);
-            if self.test.faults == 0b111 {
-                self.test.faults_complete_at = self.ticks;
+        match process.role {
+            Role::Probe(probe) => {
+                let (expected_address, expected_error) = match probe {
+                    1 => (fixture::KERNEL_TEXT, 5),
+                    2 => (fixture::PRIVATE_PAGE, 4),
+                    3 => (abi::STACK_TOP - (abi::STACK_PAGES + 1) * abi::PAGE_SIZE, 4),
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    (frame.vector, frame.error, address),
+                    (14, expected_error, expected_address)
+                );
+                self.test.faults |= 1 << (probe - 1);
+                if self.test.faults == 0b111 {
+                    self.test.faults_complete_at = self.ticks;
+                }
             }
+            Role::Program if process.name == "service" && process.monitor.is_some() => {
+                assert_eq!(frame.vector, 6);
+                self.test.service_faults += 1;
+            }
+            _ => panic!("unexpected guest user fault"),
         }
+        self.publish_exit(&process, lifecycle::FAULT | frame.vector);
         self.dispose(process);
         self.select(Some(slot))
     }

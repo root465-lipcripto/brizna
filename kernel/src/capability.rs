@@ -10,6 +10,9 @@ pub enum Object {
 pub enum Program {
     Peer,
     Ramfs,
+    Supervisor,
+    Service,
+    Heartbeat,
 }
 
 impl Program {
@@ -17,6 +20,9 @@ impl Program {
         match self {
             Self::Peer => "peer",
             Self::Ramfs => "ramfs",
+            Self::Supervisor => "supervisor",
+            Self::Service => "service",
+            Self::Heartbeat => "heartbeat",
         }
     }
 }

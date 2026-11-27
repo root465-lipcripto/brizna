@@ -13,3 +13,8 @@ A child receives fresh handles in RDI, RSI, RDX and RCX. Closing a
 handle deletes only that entry. Other delegated handles remain usable
 until object closure. Endpoint references are counted until the last
 capability is released. The project does not implement transitive revocation.
+
+A lifecycle endpoint uses Monitor in place of Send. With Monitor a
+holder can subscribe that endpoint to a child it creates. The kernel
+reserves a bounded queue entry and holds a reference until the child
+exits. Normal Send never injects a lifecycle record.

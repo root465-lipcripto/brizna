@@ -39,3 +39,21 @@ name = "ramfs"
 path = "src/bin/ramfs.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "supervisor"
+path = "src/bin/supervisor.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "service"
+path = "src/bin/service.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "heartbeat"
+path = "src/bin/heartbeat.rs"
+test = false
+bench = false

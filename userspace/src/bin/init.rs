@@ -7,7 +7,14 @@ use libbrizna::{
 };
 
 #[unsafe(no_mangle)]
-extern "C" fn _start(test: u64, peer: u64, ramfs: u64) -> ! {
+extern "C" fn _start(
+    test: u64,
+    peer: u64,
+    ramfs: u64,
+    supervisor: u64,
+    service: u64,
+    heartbeat: u64,
+) -> ! {
     assert_eq!(syscall(call::ABI_VERSION, 0, 0, 0), abi::VERSION as i64);
     let line = "init entered user space";
     assert_eq!(write(line), line.len() as i64);
@@ -58,6 +65,7 @@ extern "C" fn _start(test: u64, peer: u64, ramfs: u64) -> ! {
     close(reply).unwrap();
     let _ = write("capability-checked IPC round trip passed");
     ramfs_round_trip(ramfs);
+    run_supervisor(supervisor, service, heartbeat);
     exit(0)
 }
 
@@ -96,6 +104,26 @@ fn ramfs_round_trip(program: u64) {
     close(request).unwrap();
     close(reply).unwrap();
     let _ = write("RAMFS create, lookup, read, write, list and remove passed");
+}
+
+fn run_supervisor(supervisor: u64, service: u64, heartbeat: u64) {
+    let outcome = endpoint().unwrap();
+    let pid = spawn(
+        supervisor,
+        &[
+            (service, rights::SPAWN),
+            (heartbeat, rights::SPAWN),
+            (outcome, rights::SEND),
+        ],
+    )
+    .unwrap();
+    let message = receive(outcome, true).unwrap();
+    assert_eq!(
+        (message.sender, message.tag, message.value),
+        (pid, abi::service::RECOVERED, 1)
+    );
+    close(outcome).unwrap();
+    let _ = write("supervisor recovery sequence passed");
 }
 
 #[panic_handler]

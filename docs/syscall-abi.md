@@ -32,3 +32,14 @@ PID. No partial line appears on invalid input. Errors include −14
 Each grant is a pair of little-endian 64-bit words (handle, rights).
 The maximum grant count is four. See [capabilities](capabilities.md)
 and [IPC](ipc.md) for rights and queue semantics.
+
+Endpoint creation takes a kind in RDI. Kind 0 creates a message endpoint.
+Kind 1 creates a kernel-only notification endpoint with Receive, Delegate
+and Monitor rights. Spawn's descriptor starts with a 64-bit optional
+monitor handle (zero means absent), followed by the grant pairs. The
+kernel requires Monitor on that handle and reserves notification capacity
+before spawning.
+
+Lifecycle messages have sender zero, the child PID in the value, and a
+tag of 0x100 plus the low eight exit-status bits on normal exit, or 0x200
+plus the x86 exception vector on a fault.
