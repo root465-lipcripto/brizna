@@ -1,0 +1,40 @@
+name: Kernel CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install guest tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf xorriso
+          rustup show
+      - name: Format, host tests and lints
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked -p brizna --target x86_64-unknown-none --release -- -D warnings
+          cargo clippy --locked -p brizna --target x86_64-unknown-none --release --features guest-test -- -D warnings
+      - name: Build and boot in QEMU
+        run: |
+          cargo xtask image
+          cargo xtask test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: brizna-development
+          path: |
+            target/brizna/normal/brizna.elf
+            target/brizna/normal/brizna.iso
+            target/brizna/guest-test/serial.log
+          if-no-files-found: warn

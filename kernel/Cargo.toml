@@ -1,0 +1,16 @@
+[package]
+name = "brizna"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "brizna"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+guest-test = []

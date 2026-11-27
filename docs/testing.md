@@ -1,0 +1,34 @@
+# Testing
+
+```sh
+cargo fmt --all -- --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked -p brizna --target x86_64-unknown-none --release -- -D warnings
+cargo clippy --locked -p brizna --target x86_64-unknown-none --release --features guest-test -- -D warnings
+cargo xtask doctor
+cargo xtask image
+cargo xtask test
+```
+
+The test harness launches a fresh VM with one virtual CPU, no NIC, a 45 s
+deadline, read-only OVMF code, and a file-backed COM1 log. The default is
+TCG with 192 MiB. Set `BRIZNA_ACCEL=kvm` when supported and
+`BRIZNA_MEMORY` to select a different RAM size in MiB.
+
+The integration test uses a separate `guest-test` kernel and the
+`isa-debug-exit` device. Writes of 0x10 and 0x11 produce host statuses 33
+and 35, respectively. The runner requires a single kernel start, all ordered
+assertions, a completion record and status 33. Panic, timeout, or an
+unexpected exit fails the test. The serial log is in
+`target/brizna/guest-test/serial.log`.
+
+`cargo xtask debug` launches the normal image halted at reset. Connect a
+second terminal using:
+
+```sh
+gdb target/brizna/normal/brizna.elf
+(gdb) target remote 127.0.0.1:1234
+(gdb) hbreak _start
+(gdb) continue
+```

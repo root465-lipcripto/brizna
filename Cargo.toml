@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["kernel", "tools/xtask"]
+default-members = ["tools/xtask"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+rust-version = "1.97"
+
+[profile.release]
+panic = "abort"
+debug = 1
