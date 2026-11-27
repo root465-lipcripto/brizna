@@ -18,6 +18,7 @@ const BOOT_TESTS: &[&str] = &[
     "memory.frames",
     "memory.heap",
     "memory.paging",
+    "scheduler.preemption",
     "boot.ready",
 ];
 

@@ -29,10 +29,15 @@ brizna_vector_\n:
     vector \n, 1
 .endr
 
+.global brizna_vector_32, brizna_vector_129, brizna_vector_255
+vector 32
+vector 129
+vector 255
+
 .global brizna_unexpected
 brizna_unexpected:
     push 0
-    push 255
+    push 254
     jmp brizna_interrupt_entry
 
 brizna_interrupt_entry:

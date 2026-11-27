@@ -108,6 +108,22 @@ impl Memory {
         heap::Heap::new(KERNEL_HEAP)
     }
 
+    pub fn map_device(&mut self, physical: u64) -> Result<usize, Error> {
+        if physical == 0 || physical & !ADDRESS != 0 {
+            return Err(Error::Address);
+        }
+        let address = KERNEL_HEAP + heap::SIZE as u64;
+        // PAT index 3 uses uncacheable memory with Limine's boot PAT.
+        let uncached = (1 << 3) | (1 << 4);
+        self.insert(
+            self.kernel_root,
+            address,
+            physical | Access::Write.flags() | uncached,
+            false,
+        )?;
+        Ok(address as usize)
+    }
+
     fn table(&self, physical: u64) -> *mut u64 {
         (self.direct_map + physical) as *mut u64
     }

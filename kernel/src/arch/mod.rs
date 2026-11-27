@@ -1,3 +1,5 @@
+pub mod timer;
+
 use core::{
     arch::{asm, global_asm},
     mem::size_of,
@@ -93,6 +95,9 @@ static mut IDT: [Gate; 256] = [Gate::missing(); 256];
 unsafe extern "C" {
     static brizna_vectors: [usize; 32];
     fn brizna_unexpected();
+    fn brizna_vector_32();
+    fn brizna_vector_129();
+    fn brizna_vector_255();
     fn brizna_load_gdt(gdt: *const TablePointer, code: u64, data: u64, tss: u16);
 }
 
@@ -137,6 +142,23 @@ pub fn init() {
                 .add(vector)
                 .write(Gate::interrupt(address, u8::from(vector == 8), 0));
         }
+        entries.add(timer::VECTOR as usize).write(Gate::interrupt(
+            brizna_vector_32 as *const () as usize,
+            0,
+            0,
+        ));
+        entries
+            .add(crate::scheduler::START_VECTOR as usize)
+            .write(Gate::interrupt(
+                brizna_vector_129 as *const () as usize,
+                0,
+                0,
+            ));
+        entries.add(255).write(Gate::interrupt(
+            brizna_vector_255 as *const () as usize,
+            0,
+            0,
+        ));
         let pointer = TablePointer {
             limit: (size_of::<[Gate; 256]>() - 1) as u16,
             base: idt as u64,
@@ -195,11 +217,59 @@ pub struct Context {
     pub ss: u64,
 }
 
+impl Context {
+    pub const fn empty() -> Self {
+        Self {
+            r15: 0,
+            r14: 0,
+            r13: 0,
+            r12: 0,
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rdi: 0,
+            rsi: 0,
+            rbp: 0,
+            rdx: 0,
+            rcx: 0,
+            rbx: 0,
+            rax: 0,
+            vector: 0,
+            error: 0,
+            rip: 0,
+            cs: 0,
+            rflags: 0,
+            rsp: 0,
+            ss: 0,
+        }
+    }
+
+    pub fn kernel(rip: u64, rsp: u64) -> Self {
+        Self {
+            rip,
+            rsp,
+            cs: u64::from(KERNEL_CODE),
+            ss: u64::from(KERNEL_DATA),
+            rflags: 0x202,
+            ..Self::empty()
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn brizna_interrupt(frame: &mut Context) -> *mut Context {
     if frame.vector == 3 && frame.cs == u64::from(KERNEL_CODE) {
         #[cfg(feature = "guest-test")]
         BREAKPOINTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        return frame;
+    }
+    if frame.vector == u64::from(timer::VECTOR)
+        || frame.vector == u64::from(crate::scheduler::START_VECTOR)
+    {
+        return crate::scheduler::interrupt(frame);
+    }
+    if frame.vector == 255 {
         return frame;
     }
     panic!(
