@@ -8,6 +8,7 @@ mod ipc;
 mod memory;
 mod scheduler;
 mod serial;
+mod trace;
 
 use core::panic::PanicInfo;
 

@@ -11,6 +11,7 @@ use crate::{
     capability::{Capability, Object, Program, Table},
     ipc::Ipc,
     memory::{AddressSpace, Memory},
+    trace::{Event, Trace},
 };
 #[cfg(feature = "guest-test")]
 use brizna_abi::fixture;
@@ -19,6 +20,8 @@ use brizna_abi::{self as abi, Message, call, error, lifecycle, rights};
 pub const START_VECTOR: u8 = 0x81;
 const SLOTS: usize = 8;
 const STACK_SIZE: usize = 32 * 1024;
+#[cfg(feature = "guest-test")]
+const ALL_FAULTS: u8 = 0b1_1111;
 
 #[repr(align(16))]
 struct Stack([u8; STACK_SIZE]);
@@ -60,6 +63,7 @@ struct Scheduler {
     idle: Context,
     bootstrap: Context,
     ipc: Ipc,
+    trace: Trace,
     next_handle: u64,
     current: Option<usize>,
     processes: [Option<Process>; SLOTS],
@@ -76,6 +80,7 @@ struct Scheduler {
 struct Test {
     last_work: [u64; 2],
     progress: [u64; 2],
+    after_fault: [u64; 2],
     faults: u8,
     faults_complete_at: u64,
     service_faults: u64,
@@ -94,6 +99,7 @@ pub fn run(mut memory: Memory) {
         ),
         bootstrap: Context::empty(),
         ipc: Ipc::new(),
+        trace: Trace::new(),
         next_handle: 1,
         current: None,
         processes: [const { None }; SLOTS],
@@ -104,6 +110,7 @@ pub fn run(mut memory: Memory) {
         #[cfg(feature = "guest-test")]
         test: Test::default(),
     };
+    scheduler.trace.push(0, Event::Boot, 0, 0);
     let init = scheduler
         .spawn("init", Role::Init, u64::from(cfg!(feature = "guest-test")))
         .expect("init ELF");
@@ -142,7 +149,7 @@ pub fn run(mut memory: Memory) {
             .map(&process.space, fixture::PRIVATE_PAGE, Access::Write)
             .unwrap();
         scheduler.spawn("worker", Role::Worker(1), 0).unwrap();
-        for index in 1..=3 {
+        for index in 1..=5 {
             scheduler
                 .spawn("probe", Role::Probe(index), u64::from(index))
                 .unwrap();
@@ -168,6 +175,7 @@ pub fn run(mut memory: Memory) {
         scheduler.baseline,
         "process frames leaked"
     );
+    scheduler.trace.export();
     assert!(scheduler.ipc.empty(), "endpoint leak after process cleanup");
     #[cfg(feature = "guest-test")]
     {
@@ -181,7 +189,8 @@ pub fn run(mut memory: Memory) {
         );
         crate::test_pass("scheduler.preemption");
         crate::test_pass("user.syscall");
-        assert_eq!(test.faults, 0b111);
+        assert_eq!(test.faults, ALL_FAULTS);
+        assert!(test.after_fault.iter().all(|&count| count > 0));
         assert!(scheduler.ticks > test.faults_complete_at);
         crate::test_pass("user.isolation");
         crate::test_pass("user.cleanup");
@@ -227,6 +236,7 @@ impl Scheduler {
             })?;
         let pid = self.next_pid;
         self.next_pid += 1;
+        self.trace.push(self.ticks, Event::Spawn, pid, 0);
         let regs = Context::user(rip, abi::STACK_TOP - 8, argument);
         crate::log!("PROC start pid={} program={} entry={:#x}", pid, name, rip);
         self.processes[slot] = Some(Process {
@@ -363,6 +373,7 @@ impl Scheduler {
         cap.with_right(rights::SEND)?;
         let sender = self.processes[slot].as_ref().unwrap().pid;
         self.ipc.push(endpoint, Message { sender, tag, value })?;
+        self.trace.push(self.ticks, Event::Send, sender, tag);
         self.wake(endpoint);
         Ok(0)
     }
@@ -385,6 +396,8 @@ impl Scheduler {
                     .copy_to_user(&process.space, pointer, &message.bytes())
                     .map_err(|_| error::FAULT)?;
                 self.ipc.pop(endpoint);
+                self.trace
+                    .push(self.ticks, Event::Receive, process.pid, message.tag);
                 Ok(Some(0))
             }
             Err(error::AGAIN) if frame.rdx == 1 => {
@@ -423,6 +436,8 @@ impl Scheduler {
             process.waiting = None;
             process.regs.rax = result as u64;
             self.ipc.woken += 1;
+            self.trace
+                .push(self.ticks, Event::Wake, process.pid, result as u64);
         }
     }
 
@@ -444,6 +459,9 @@ impl Scheduler {
                     .add(STACK_SIZE)
             };
             arch::kernel_stack(top as u64);
+            if Some(slot) != after {
+                self.trace.push(self.ticks, Event::Switch, process.pid, 0);
+            }
             self.memory.activate(Some(&process.space));
             &mut process.regs
         } else {
@@ -464,6 +482,7 @@ impl Scheduler {
     fn publish_exit(&mut self, process: &Process, tag: u64) {
         if let Some(endpoint) = process.monitor {
             if self.ipc.notify(endpoint, tag, process.pid) {
+                self.trace.push(self.ticks, Event::Notify, process.pid, tag);
                 self.wake(endpoint);
             }
             self.ipc.release(endpoint);
@@ -495,8 +514,11 @@ impl Scheduler {
             if frame.r12 > self.test.last_work[index] {
                 self.test.last_work[index] = frame.r12;
                 self.test.progress[index] += 1;
+                if self.test.faults == ALL_FAULTS {
+                    self.test.after_fault[index] += 1;
+                }
             }
-            if self.test.faults == 0b111
+            if self.test.faults == ALL_FAULTS
                 && self.ticks >= self.test.faults_complete_at + 4
                 && self.init_exit == Some(0)
                 && self
@@ -552,6 +574,8 @@ impl Scheduler {
                     frame.rdi,
                     process.ticks
                 );
+                self.trace
+                    .push(self.ticks, Event::Exit, process.pid, frame.rdi);
                 self.publish_exit(&process, lifecycle::EXIT | (frame.rdi & 0xff));
                 self.dispose(process);
                 return self.select(Some(slot));
@@ -596,6 +620,16 @@ impl Scheduler {
             Err(error::DENIED | error::WRONG_TYPE | error::INVALID_HANDLE)
         ) {
             self.ipc.rejected += 1;
+            let pid = self
+                .current
+                .and_then(|slot| self.processes[slot].as_ref())
+                .map_or(0, |p| p.pid);
+            self.trace.push(
+                self.ticks,
+                Event::Reject,
+                pid,
+                result.unwrap_err().unsigned_abs(),
+            );
         }
         result.unwrap_or_else(|error| error) as u64
     }
@@ -607,6 +641,8 @@ impl Scheduler {
             0
         };
         let process = self.cleanup(slot);
+        self.trace
+            .push(self.ticks, Event::Fault, process.pid, frame.vector);
         crate::log!(
             "FAULT user pid={} program={} vector={} error={:#x} address={:#x}",
             process.pid,
@@ -622,6 +658,8 @@ impl Scheduler {
                     1 => (fixture::KERNEL_TEXT, 5),
                     2 => (fixture::PRIVATE_PAGE, 4),
                     3 => (abi::STACK_TOP - (abi::STACK_PAGES + 1) * abi::PAGE_SIZE, 4),
+                    4 => (0x0040_0000, 7),
+                    5 => (abi::STACK_TOP - 256, 0x15),
                     _ => unreachable!(),
                 };
                 assert_eq!(
@@ -629,7 +667,7 @@ impl Scheduler {
                     (14, expected_error, expected_address)
                 );
                 self.test.faults |= 1 << (probe - 1);
-                if self.test.faults == 0b111 {
+                if self.test.faults == ALL_FAULTS {
                     self.test.faults_complete_at = self.ticks;
                 }
             }

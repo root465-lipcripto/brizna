@@ -22,7 +22,7 @@ PID. No partial line appears on invalid input. Errors include −14
 
 | Number | Name | Arguments | Result |
 | --- | --- | --- | --- |
-| 5 | Endpoint create | none | new endpoint capability |
+| 5 | Endpoint create | kind | new endpoint capability |
 | 6 | Send | endpoint, tag, value | 0 on queueing |
 | 7 | Receive | endpoint, destination, block (0 or 1) | 0 on delivery |
 | 8 | Capability close | handle | 0 |

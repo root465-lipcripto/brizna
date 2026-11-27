@@ -18,6 +18,7 @@ extern "C" fn _start(request: u64, reply: u64) -> ! {
             }
             Ok(message) if message.tag == service::STOP => {
                 send(reply, service::STOPPED, pulses).unwrap();
+                assert_eq!(receive(request, true), Err(error::CLOSED));
                 exit(0)
             }
             _ => exit(2),

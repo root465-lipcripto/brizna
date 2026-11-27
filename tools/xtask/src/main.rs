@@ -1,3 +1,5 @@
+mod trace;
+
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -154,6 +156,7 @@ impl Project {
                 .arg(&cache)
                 .args([
                     "limine-binary/limine-uefi-cd.bin",
+                    "limine-binary/BOOTX64.EFI",
                     "limine-binary/LICENSE",
                     "limine-binary/3RDPARTY.md",
                 ]),
@@ -178,7 +181,15 @@ impl Project {
         let loader = self.bootloader()?;
         let artifact_dir = elf.parent().expect("ELF is inside artifact directory");
         let tree = artifact_dir.join("iso-root");
+        if tree.exists() {
+            fs::remove_dir_all(&tree)?;
+        }
         fs::create_dir_all(tree.join("boot/limine"))?;
+        fs::create_dir_all(tree.join("EFI/BOOT"))?;
+        fs::copy(
+            loader.join("BOOTX64.EFI"),
+            tree.join("EFI/BOOT/BOOTX64.EFI"),
+        )?;
         fs::copy(&elf, tree.join("boot/brizna.elf"))?;
         let mut config = fs::read_to_string(self.root.join("boot/limine.conf"))?;
         for name in program_names(test) {
@@ -312,11 +323,31 @@ impl Project {
         checked(&mut qemu)
     }
 
+    fn smoke(&self) -> Result<()> {
+        let image = self.image(false)?;
+        let serial = self.out.join("normal/serial.log");
+        let mut child = self
+            .qemu(&image)?
+            .arg("-serial")
+            .arg(serial_target(&serial))
+            .spawn()?;
+        let result = wait_for_normal_boot(&mut child, &serial);
+        let _ = child.kill();
+        let _ = child.wait();
+        let log = fs::read_to_string(&serial)?;
+        result?;
+        trace::Trace::parse(&log)?.verify_recovery()?;
+        println!(
+            "Normal ISO booted and completed recovery. Serial log at {}",
+            serial.display()
+        );
+        Ok(())
+    }
+
     fn test(&self) -> Result<()> {
         let image = self.image(true)?;
         let serial = self.out.join("guest-test/serial.log");
-        let mut destination = std::ffi::OsString::from("file:");
-        destination.push(&serial);
+        let destination = serial_target(&serial);
         let mut child = self
             .qemu(&image)?
             .args([
@@ -326,14 +357,58 @@ impl Project {
             ])
             .arg(destination)
             .spawn()?;
-        let status = wait(&mut child, Duration::from_secs(45))?;
+        let status = wait(&mut child, Duration::from_secs(45));
         let log = fs::read_to_string(&serial)?;
         print!("{log}");
+        let status = status?;
         println!("QEMU status {status}. Serial log at {}", serial.display());
         validate(&log, status.code(), BOOT_TESTS)?;
+        trace::Trace::parse(&log)?.verify_recovery()?;
         println!("{} guest assertions passed", BOOT_TESTS.len());
         Ok(())
     }
+}
+
+fn serial_target(path: &Path) -> std::ffi::OsString {
+    let mut value = std::ffi::OsString::from("file:");
+    value.push(path);
+    value
+}
+
+fn wait_for_normal_boot(child: &mut Child, serial: &Path) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut ready_since = None;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            return Err(format!("normal QEMU exited unexpectedly: {status}").into());
+        }
+        match fs::read(serial) {
+            Ok(output) => {
+                let log = String::from_utf8_lossy(&output);
+                let boots = log
+                    .lines()
+                    .filter(|line| line.starts_with("BOOT brizna "))
+                    .count();
+                if boots > 1
+                    || log
+                        .lines()
+                        .any(|line| line.starts_with("PANIC") || line.starts_with("BRIZNA "))
+                {
+                    return Err("invalid lifecycle in normal ISO boot".into());
+                }
+                if boots == 1 && log.lines().any(|line| line == "BOOT ready") {
+                    let start = ready_since.get_or_insert_with(Instant::now);
+                    if start.elapsed() >= Duration::from_millis(200) {
+                        return Ok(());
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    Err("normal ISO did not reach BOOT ready before the deadline".into())
 }
 
 fn program_names(test: bool) -> impl Iterator<Item = &'static str> {
@@ -403,7 +478,8 @@ fn checked(cmd: &mut Command) -> Result<()> {
 
 fn main() -> Result<()> {
     let project = Project::new()?;
-    match env::args().nth(1).as_deref() {
+    let mut args = env::args().skip(1);
+    match args.next().as_deref() {
         Some("doctor") => project.doctor(),
         Some("build") => project
             .build(false)
@@ -412,11 +488,25 @@ fn main() -> Result<()> {
         Some("run") => project.run(false),
         Some("debug") => project.run(true),
         Some("test") => project.test(),
+        Some("smoke") => project.smoke(),
+        Some("trace") => {
+            let path = args
+                .next()
+                .ok_or("usage: cargo xtask trace <serial.log> [--json]")?;
+            let json = match args.next().as_deref() {
+                None => false,
+                Some("--json") if args.next().is_none() => true,
+                _ => return Err("usage: cargo xtask trace <serial.log> [--json]".into()),
+            };
+            let log = fs::read_to_string(path)?;
+            print!("{}", trace::Trace::parse(&log)?.render(json));
+            Ok(())
+        }
         Some("clean") => match fs::remove_dir_all(project.out) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         },
-        _ => Err("usage: cargo xtask <doctor|build|image|run|debug|test|clean>".into()),
+        _ => Err("usage: cargo xtask <doctor|build|image|run|debug|test|smoke|trace|clean>".into()),
     }
 }
 

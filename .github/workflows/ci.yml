@@ -28,7 +28,7 @@ jobs:
           cargo clippy --locked -p brizna --target x86_64-unknown-none --release --features guest-test -- -D warnings
       - name: Build and boot in QEMU
         run: |
-          cargo xtask image
+          cargo xtask smoke
           cargo xtask test
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -37,5 +37,6 @@ jobs:
           path: |
             target/brizna/normal/brizna.elf
             target/brizna/normal/brizna.iso
+            target/brizna/normal/serial.log
             target/brizna/guest-test/serial.log
           if-no-files-found: warn

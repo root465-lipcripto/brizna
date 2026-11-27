@@ -1,19 +1,18 @@
 # Roadmap
 
-Development uses bootable milestones. A version is judged by its guest
-tests and the features in its README.
+The current 0.0.1 snapshot exercises UEFI boot, memory management, Ring 3
+scheduling, process-local IPC authority, user services and a real service
+restart. See [development status](docs/status.md) for the observed scope.
 
-1. Verify the Limine UEFI handoff, descriptor tables and serial diagnostics.
-2. Add frame ownership, owned virtual mappings and a bounded heap.
-3. Switch integer contexts from a timer interrupt.
-4. Load independent static ELF processes and enter Ring 3 with an interrupt
-   syscall ABI and isolated faults.
-5. Enforce per-process capability rights on bounded IPC.
-6. Bootstrap user-space init, libbrizna and basic services.
-7. Dispatch fault notifications to a user-space supervisor and verify that
-   a bounded restart leaves unrelated processes alive.
-8. Publish an experimental 0.1.0 release after the recovery suite passes.
+Next milestones:
 
-SMP, networking, storage drivers, POSIX compatibility, dynamic linking,
-graphics drivers, USB, Secure Boot and physical hardware qualification are
-outside the initial release.
+1. Extract the one-service recovery demo into a reusable service registry
+   with bounded client cancellation and reconnect behavior.
+2. Add receive deadlines and complete endpoint/process lifecycle stress.
+3. Add controlled console input and a real Ring 3 shell.
+4. Add guard pages to per-process kernel stacks and broaden CPU-state tests.
+5. Qualify an experimental 0.1.0 release with the expanded test matrix.
+
+SMP, networking, persistent storage, POSIX compatibility, dynamic
+linking, graphics, USB, Secure Boot and physical-hardware qualification
+are outside the initial release.

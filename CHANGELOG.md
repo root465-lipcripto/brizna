@@ -10,3 +10,4 @@
 - Added process-local capabilities, child grants and bounded blocking IPC.
 - Added a separate volatile RAM filesystem service exercised by init over IPC.
 - Added a Ring 3 supervisor with fault notifications, a bounded restart policy and heartbeat verification.
+- Added bounded kernel tracing, structured recovery validation and a boot check for the normal ISO.

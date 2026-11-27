@@ -32,3 +32,20 @@ gdb target/brizna/normal/brizna.elf
 (gdb) hbreak _start
 (gdb) continue
 ```
+
+The normal ISO is independently checked with `cargo xtask smoke`. It must
+run its Ring 3 startup sequence, show two real service faults and a new
+PID in the same boot, reach idle, and remain running during a short host
+observation. QEMU is then stopped by the harness. That log is saved in
+`target/brizna/normal/serial.log`.
+
+The guest-test kernel exports up to 384 trace records. The ring overwrites
+the oldest records and reports the number discarded. Entries include
+a sequence number, APIC tick, event, PID and bounded metadata. The
+host validates record order and the recovery trace before accepting the
+test. Run the trace reader with:
+
+```sh
+cargo xtask trace target/brizna/guest-test/serial.log
+cargo xtask trace target/brizna/guest-test/serial.log --json
+```

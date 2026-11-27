@@ -28,3 +28,14 @@
   target's integer calling convention enforce this initial restriction.
 - Bounded debug writes copy page by page into kernel storage. Kernel
   logging owns all message markers and escapes user control characters.
+
+- An endpoint slot can be reused only when all capability and monitored
+  child references are gone. A blocked receiver holds a capability in its
+  own live table. Endpoint closure wakes that receiver before reclamation.
+- Spawn validates all grant rights and destination authority before making
+  the child runnable. A notification reservation holds a bounded queue
+  slot until the child terminates or spawn rolls back.
+- User exit and fault switch to the kernel root before freeing the former
+  address space. IRQ dispatch holds no lock while switching contexts.
+- Trace export contains PIDs, event tags and bounded metadata. No raw
+  virtual addresses or user message payloads are included in trace records.
