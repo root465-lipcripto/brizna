@@ -68,3 +68,24 @@ impl Message {
         bytes
     }
 }
+
+pub mod ramfs {
+    pub const CREATE: u64 = 1;
+    pub const LOOKUP: u64 = 2;
+    pub const READ: u64 = 3;
+    pub const WRITE: u64 = 4;
+    pub const LIST: u64 = 5;
+    pub const REMOVE: u64 = 6;
+    pub const STOP: u64 = 7;
+    pub const OK: u64 = 0;
+    pub const MISSING: u64 = 1;
+    pub const EXISTS: u64 = 2;
+    pub const FULL: u64 = 3;
+    pub const INVALID: u64 = 4;
+    pub const FILES: usize = 4;
+    pub const WORDS: usize = 4;
+
+    pub const fn arguments(operation: u64, file: u8, word: u8) -> u64 {
+        operation | ((file as u64) << 8) | ((word as u64) << 16)
+    }
+}

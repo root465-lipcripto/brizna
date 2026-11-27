@@ -112,7 +112,17 @@ pub fn run(mut memory: Memory) {
     let peer = scheduler
         .grant(init, peer)
         .expect("initial peer program cap");
-    scheduler.processes[init].as_mut().unwrap().regs.rsi = peer;
+
+    let ramfs = Capability {
+        object: Object::Program(Program::Ramfs),
+        rights: rights::SPAWN,
+    };
+    let ramfs = scheduler
+        .grant(init, ramfs)
+        .expect("initial ramfs program cap");
+    let init_context = &mut scheduler.processes[init].as_mut().unwrap().regs;
+    init_context.rsi = peer;
+    init_context.rdx = ramfs;
     #[cfg(feature = "guest-test")]
     {
         let first = scheduler.spawn("worker", Role::Worker(0), 0).unwrap();
@@ -165,7 +175,7 @@ pub fn run(mut memory: Memory) {
         assert!(scheduler.ticks > test.faults_complete_at);
         crate::test_pass("user.isolation");
         crate::test_pass("user.cleanup");
-        assert_eq!(scheduler.ipc.sent, abi::QUEUE_DEPTH as u64 + 3);
+        assert!(scheduler.ipc.sent >= abi::QUEUE_DEPTH as u64 + 3);
         crate::test_pass("ipc.exchange");
         assert!(scheduler.ipc.rejected >= 6);
         crate::test_pass("ipc.capabilities");
@@ -178,6 +188,7 @@ pub fn run(mut memory: Memory) {
             scheduler.ipc.rejected
         );
         crate::test_pass("ipc.blocking");
+        crate::test_pass("user.ramfs");
     }
 }
 

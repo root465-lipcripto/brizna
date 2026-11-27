@@ -33,3 +33,9 @@ name = "peer"
 path = "src/bin/peer.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "ramfs"
+path = "src/bin/ramfs.rs"
+test = false
+bench = false

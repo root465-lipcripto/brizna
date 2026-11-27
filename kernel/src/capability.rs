@@ -9,12 +9,14 @@ pub enum Object {
 #[derive(Clone, Copy)]
 pub enum Program {
     Peer,
+    Ramfs,
 }
 
 impl Program {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Peer => "peer",
+            Self::Ramfs => "ramfs",
         }
     }
 }

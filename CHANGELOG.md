@@ -8,3 +8,4 @@
 - Added periodic local-APIC scheduling of independently stacked kernel tasks.
 - Added static ELF loading, Ring 3 preemption, syscall entry and per-process faults.
 - Added process-local capabilities, child grants and bounded blocking IPC.
+- Added a separate volatile RAM filesystem service exercised by init over IPC.
