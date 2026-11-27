@@ -8,7 +8,8 @@ use core::fmt::{self, Write};
 use files::Store;
 use libbrizna::{
     abi::{VERSION, error, registry as protocol},
-    clock, console_read, console_ready, console_write, endpoint, exit, receive_for, send,
+    clock, console_read, console_ready, console_write, cpu_count, endpoint, exit, receive_for,
+    send,
 };
 
 #[derive(Clone, Copy)]
@@ -95,9 +96,10 @@ impl Shell {
         let console = self.console;
         match command {
             "" => {}
-            "help" => console.bytes(b"help | echo TEXT | uptime | abi | exit\nservices | status NAME | start NAME echo|counter LIMIT | ping NAME VALUE | fault NAME | stop NAME\nls | cat NAME | write NAME TEXT | rm NAME\n"),
+            "help" => console.bytes(b"help | echo TEXT | uptime | cpus | abi | exit\nservices | status NAME | start NAME echo|counter LIMIT | ping NAME VALUE | fault NAME | stop NAME\nls | cat NAME | write NAME TEXT | rm NAME\n"),
             "echo" => console.print(format_args!("{rest}\n")),
             "uptime" => console.print(format_args!("{} APIC ticks\n", clock())),
+            "cpus" => console.print(format_args!("{} logical CPUs online\n", cpu_count())),
             "abi" => console.print(format_args!("Brizna ABI {VERSION} / Ring 3\n")),
             "exit" => return Ok(false),
             "ls" => self.store.list(|key| {

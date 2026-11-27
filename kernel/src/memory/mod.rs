@@ -210,17 +210,8 @@ impl Memory {
 
     pub fn create_space(&mut self) -> Result<AddressSpace, Error> {
         let root = self.zero_page()?;
-        // SAFETY: both roots are live and distinct. Copying only the upper half
-        // leaves inherited kernel branches shared and does not copy user pages.
-        unsafe {
-            copy_nonoverlapping(
-                self.table(self.kernel_root).add(256),
-                self.table(root).add(256),
-                256,
-            )
-        };
         for slot in 256..512 {
-            let entry = self.load(root, slot);
+            let entry = self.load(self.kernel_root, slot);
             self.store(root, slot, entry & !USER);
         }
         Ok(AddressSpace { root })
@@ -465,7 +456,7 @@ impl Memory {
         address: u64,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        // With one CPU and immutable user mappings during dispatch the complete
+        // With the scheduler lock and immutable user mappings the complete
         // check prevents a partially written message on a bad second page.
         self.check_user_write(space, address, bytes.len())?;
         self.copy_user(

@@ -22,18 +22,20 @@ impl Timer {
         assert_ne!(cpu.edx & (1 << 9), 0, "local APIC required");
         let base = read_msr(APIC_BASE);
         assert_ne!(base & (1 << 11), 0, "Limine must enable the local APIC");
-        let timer = if base & (1 << 10) != 0 {
+        if base & (1 << 10) != 0 {
             Self::X2apic
         } else {
             let physical = base & 0x000f_ffff_ffff_f000;
             Self::Xapic(memory.map_device(physical).expect("local APIC mapping"))
-        };
-        // Limine masks the other interrupt sources at handoff. Program a
-        // periodic local timer, divided by 16, in APIC counts.
-        timer.write(DIVIDE, 0b0011);
-        timer.write(TIMER_LVT, (1 << 17) | u32::from(VECTOR));
-        timer.write(INITIAL, 625_000);
-        timer
+        }
+    }
+
+    pub fn start(self) {
+        // Limine masks the other local interrupt sources. Each CPU has an
+        // independent timer even when the visible MMIO address is shared.
+        self.write(DIVIDE, 0b0011);
+        self.write(TIMER_LVT, (1 << 17) | u32::from(VECTOR));
+        self.write(INITIAL, 625_000);
     }
 
     fn write(self, register: u32, value: u32) {
@@ -55,5 +57,13 @@ impl Timer {
 
     pub fn acknowledge(self) {
         self.write(EOI, 0);
+    }
+}
+
+pub fn local_id() -> u32 {
+    if read_msr(APIC_BASE) & (1 << 10) != 0 {
+        read_msr(0x802) as u32
+    } else {
+        __cpuid(1).ebx >> 24
     }
 }

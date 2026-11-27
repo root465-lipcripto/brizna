@@ -4,7 +4,7 @@ members = ["kernel", "crates/abi", "crates/elf", "crates/libbrizna", "userspace"
 default-members = ["crates/abi", "crates/elf", "tools/xtask"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 license = "MIT"
 rust-version = "1.97"

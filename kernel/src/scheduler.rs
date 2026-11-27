@@ -1,4 +1,4 @@
-use core::{arch::asm, ptr::addr_of_mut};
+use core::arch::asm;
 
 #[cfg(feature = "guest-test")]
 use crate::memory::Access;
@@ -11,6 +11,8 @@ use crate::{
     capability::{Capability, Device, Object, Program, Table},
     ipc::Ipc,
     memory::{AddressSpace, Memory},
+    smp::{self, MAX_CPUS},
+    spin::SpinLock,
     trace::{Event, Trace},
 };
 #[cfg(feature = "guest-test")]
@@ -22,7 +24,7 @@ const SLOTS: usize = 16;
 #[cfg(feature = "guest-test")]
 const ALL_FAULTS: u8 = 0b1_1111;
 
-static mut SCHEDULER: Option<Scheduler> = None;
+static SCHEDULER: SpinLock<Option<Scheduler>> = SpinLock::new(None);
 
 #[derive(Clone, Copy)]
 enum Role {
@@ -41,6 +43,19 @@ struct Pending {
     deadline: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
+struct CpuStacks {
+    entry: u64,
+    idle: u64,
+    emergency: u64,
+}
+
+struct Cpu {
+    stacks: CpuStacks,
+    ticks: u64,
+    current: Option<usize>,
+}
+
 struct Process {
     name: &'static str,
     pid: u64,
@@ -48,6 +63,7 @@ struct Process {
     regs: Context,
     space: AddressSpace,
     ticks: u64,
+    affinity: Option<usize>,
     caps: Table,
     waiting: Option<Pending>,
     monitor: Option<usize>,
@@ -56,16 +72,15 @@ struct Process {
 struct Scheduler {
     memory: Memory,
     timer: Timer,
-    idle: Context,
-    stack_tops: [u64; SLOTS],
+    cpus: [Cpu; MAX_CPUS],
+    cpu_count: usize,
     boot_handles: [u64; abi::bootstrap::COUNT],
     disk: Option<crate::ata::Disk>,
     console_ready: bool,
-    bootstrap: Context,
+    bootstrap: Option<Context>,
     ipc: Ipc,
     trace: Trace,
     next_handle: u64,
-    current: Option<usize>,
     processes: [Option<Process>; SLOTS],
     ticks: u64,
     next_pid: u64,
@@ -78,9 +93,12 @@ struct Scheduler {
 #[cfg(feature = "guest-test")]
 #[derive(Default)]
 struct Test {
-    last_work: [u64; 2],
-    progress: [u64; 2],
-    after_fault: [u64; 2],
+    last_work: [u64; MAX_CPUS],
+    progress: [u64; MAX_CPUS],
+    after_fault: [u64; MAX_CPUS],
+    cpu_mask: usize,
+    overlaps: u64,
+    draining: bool,
     faults: u8,
     faults_complete_at: u64,
     service_faults: u64,
@@ -88,27 +106,45 @@ struct Test {
 
 pub fn run(mut memory: Memory) {
     let timer = Timer::init(&mut memory);
-    let stack_tops = core::array::from_fn(|slot| memory.init_stack(slot));
-    let idle_top = memory.init_stack(SLOTS);
-    crate::log!("MEMORY guarded supervisor stacks={}", SLOTS + 1);
+    let cpu_count = boot::cpu_count();
+    let cpus = core::array::from_fn(|slot| {
+        let stacks = if slot < cpu_count {
+            CpuStacks {
+                entry: memory.init_stack(3 * slot),
+                idle: memory.init_stack(3 * slot + 1),
+                emergency: memory.init_stack(3 * slot + 2),
+            }
+        } else {
+            CpuStacks {
+                entry: 0,
+                idle: 0,
+                emergency: 0,
+            }
+        };
+        Cpu {
+            stacks,
+            ticks: 0,
+            current: None,
+        }
+    });
+    arch::kernel_stacks(0, cpus[0].stacks.entry, cpus[0].stacks.emergency);
+    crate::log!("MEMORY guarded supervisor stacks={}", cpu_count * 3);
     crate::test_pass("memory.kernel_guards");
     let baseline = memory.stats();
     let mut scheduler = Scheduler {
         memory,
         timer,
-        // The idle task stays available while all live processes are blocked.
-        idle: Context::kernel(idle_task as *const () as u64, idle_top - 8),
-        stack_tops,
+        cpus,
+        cpu_count,
         boot_handles: [0; abi::bootstrap::COUNT],
         disk: (!cfg!(feature = "guest-test"))
             .then(crate::ata::Disk::probe)
             .flatten(),
         console_ready: false,
-        bootstrap: Context::empty(),
+        bootstrap: None,
         ipc: Ipc::new(),
         trace: Trace::new(),
         next_handle: 1,
-        current: None,
         processes: [const { None }; SLOTS],
         ticks: 0,
         next_pid: 1,
@@ -182,13 +218,19 @@ pub fn run(mut memory: Memory) {
     }
     #[cfg(feature = "guest-test")]
     {
-        let first = scheduler.spawn("worker", Role::Worker(0), 0).unwrap();
-        let process = scheduler.processes[first].as_ref().unwrap();
-        scheduler
-            .memory
-            .map(&process.space, fixture::PRIVATE_PAGE, Access::Write)
-            .unwrap();
-        scheduler.spawn("worker", Role::Worker(1), 0).unwrap();
+        for cpu in 0..cpu_count.max(2) {
+            let worker = scheduler.spawn("worker", Role::Worker(cpu), 0).unwrap();
+            let process = scheduler.processes[worker].as_mut().unwrap();
+            if cpu_count > 1 {
+                process.affinity = Some(cpu);
+            }
+            if cpu == 0 {
+                scheduler
+                    .memory
+                    .map(&process.space, fixture::PRIVATE_PAGE, Access::Write)
+                    .unwrap();
+            }
+        }
         for index in 1..=5 {
             scheduler
                 .spawn("probe", Role::Probe(index), u64::from(index))
@@ -197,14 +239,17 @@ pub fn run(mut memory: Memory) {
     }
 
     arch::disable_float();
-    // SAFETY: startup runs once with IF clear. No Rust reference to the state
-    // is held when assembly invokes the scheduler gate.
-    unsafe {
-        addr_of_mut!(SCHEDULER).write(Some(scheduler));
-        asm!("int 0x81", clobber_abi("C"));
-    }
-    // SAFETY: execution here resumed the bootstrap context with IF clear.
-    let scheduler = unsafe { &*addr_of_mut!(SCHEDULER) }.as_ref().unwrap();
+    *SCHEDULER.lock() = Some(scheduler);
+    smp::start(cpu_count);
+    timer.start();
+    crate::log!("SMP cpu=0 lapic={} online", timer::local_id());
+    smp::release();
+    enter();
+
+    // The BSP has returned to bootstrap with IF clear. Any AP interrupt
+    // enters through the same lock even during final guest verification.
+    let state = SCHEDULER.lock();
+    let scheduler = state.as_ref().expect("scheduler initialized");
     assert_eq!(
         scheduler.init_exit,
         Some(0),
@@ -220,17 +265,18 @@ pub fn run(mut memory: Memory) {
     #[cfg(feature = "guest-test")]
     {
         let test = &scheduler.test;
-        assert!(test.progress.iter().all(|&count| count >= 2));
+        let workers = scheduler.cpu_count.max(2);
+        assert!(test.progress[..workers].iter().all(|&count| count >= 2));
         crate::log!(
             "SCHED user ticks={} samples={:?} progress={:?}",
             scheduler.ticks,
-            test.progress,
-            test.last_work
+            &test.progress[..workers],
+            &test.last_work[..workers]
         );
         crate::test_pass("scheduler.preemption");
         crate::test_pass("user.syscall");
         assert_eq!(test.faults, ALL_FAULTS);
-        assert!(test.after_fault.iter().all(|&count| count > 0));
+        assert!(test.after_fault[..workers].iter().all(|&count| count > 0));
         assert!(scheduler.ticks > test.faults_complete_at);
         crate::test_pass("user.isolation");
         crate::test_pass("user.cleanup");
@@ -258,6 +304,29 @@ pub fn run(mut memory: Memory) {
         crate::test_pass("recovery.restart");
         crate::test_pass("recovery.continuity");
         crate::test_pass("recovery.restart_limit");
+        let mask = (1 << scheduler.cpu_count) - 1;
+        assert_eq!(
+            test.cpu_mask, mask,
+            "every scheduler CPU must execute Ring 3 workers"
+        );
+        if scheduler.cpu_count > 1 {
+            assert!(
+                test.overlaps > 0,
+                "workers did not overlap on separate CPUs"
+            );
+        }
+        assert!(
+            scheduler.cpus[..scheduler.cpu_count]
+                .iter()
+                .all(|cpu| cpu.ticks > 0)
+        );
+        crate::log!(
+            "SMP user cpus={} mask={:#x} overlap={}",
+            scheduler.cpu_count,
+            test.cpu_mask,
+            test.overlaps
+        );
+        crate::test_pass("scheduler.smp");
     }
 }
 
@@ -290,6 +359,7 @@ impl Scheduler {
             regs,
             space,
             ticks: 0,
+            affinity: None,
             caps: Table::new(),
             waiting: None,
             monitor: None,
@@ -522,31 +592,46 @@ impl Scheduler {
         }
     }
 
-    fn select(&mut self, after: Option<usize>) -> *mut Context {
-        let first = after.map_or(0, |slot| (slot + 1) % SLOTS);
-        self.current = (0..SLOTS)
+    fn select(&mut self, cpu: usize, after: Option<usize>, frame: &mut Context) -> *mut Context {
+        let first = after.map_or(cpu, |slot| (slot + 1) % SLOTS);
+        self.cpus[cpu].current = None;
+        let selected = (0..SLOTS)
             .map(|offset| (first + offset) % SLOTS)
             .find(|&slot| {
-                self.processes[slot]
-                    .as_ref()
-                    .is_some_and(|p| p.waiting.is_none())
+                self.processes[slot].as_ref().is_some_and(|process| {
+                    process.waiting.is_none()
+                        && process.affinity.is_none_or(|target| target == cpu)
+                        && !self.cpus[..self.cpu_count]
+                            .iter()
+                            .any(|cpu| cpu.current == Some(slot))
+                })
             });
-        if let Some(slot) = self.current {
-            let process = self.processes[slot].as_mut().unwrap();
-            arch::kernel_stack(self.stack_tops[slot]);
+        self.cpus[cpu].current = selected;
+        if let Some(slot) = selected {
+            let process = self.processes[slot].as_ref().unwrap();
             if Some(slot) != after {
-                self.trace.push(self.ticks, Event::Switch, process.pid, 0);
+                self.trace
+                    .push(self.ticks, Event::Switch, process.pid, cpu as u64);
             }
             self.memory.activate(Some(&process.space));
-            &mut process.regs
+            *frame = process.regs;
         } else {
             self.memory.activate(None);
-            if self.processes.iter().any(Option::is_some) {
-                &mut self.idle
+            let bootstrap = if cpu == 0 && self.processes.iter().all(Option::is_none) {
+                self.bootstrap.take()
             } else {
-                &mut self.bootstrap
-            }
+                None
+            };
+            *frame = bootstrap.unwrap_or_else(|| {
+                Context::kernel(
+                    idle_task as *const () as u64,
+                    self.cpus[cpu].stacks.idle - 8,
+                )
+            });
         }
+        // IRET reads only the local entry/idle stack after the global lock
+        // is released. The selected process can never be owned twice.
+        frame
     }
 
     fn cleanup(&mut self, slot: usize) -> Process {
@@ -574,57 +659,81 @@ impl Scheduler {
         self.memory.destroy_space(process.space);
     }
 
-    fn timer(&mut self, frame: &mut Context) -> *mut Context {
+    fn timer(&mut self, cpu: usize, frame: &mut Context) -> *mut Context {
         self.timer.acknowledge();
-        self.ticks += 1;
-        let mut expired = false;
-        for process in self.processes.iter_mut().flatten() {
-            if process
-                .waiting
-                .and_then(|wait| wait.deadline)
-                .is_some_and(|deadline| self.ticks >= deadline)
-            {
-                Self::complete_wait(process, error::TIMED_OUT);
-                self.ipc.woken += 1;
-                self.ipc.timed_out += 1;
-                expired = true;
+        self.cpus[cpu].ticks += 1;
+        if cpu == 0 {
+            self.ticks += 1;
+            for process in self.processes.iter_mut().flatten() {
+                if process
+                    .waiting
+                    .and_then(|wait| wait.deadline)
+                    .is_some_and(|deadline| self.ticks >= deadline)
+                {
+                    Self::complete_wait(process, error::TIMED_OUT);
+                    self.ipc.woken += 1;
+                    self.ipc.timed_out += 1;
+                }
             }
         }
-        let Some(slot) = self.current else {
-            return if expired { self.select(None) } else { frame };
+        let Some(slot) = self.cpus[cpu].current else {
+            return self.select(cpu, None, frame);
         };
-        assert!(frame.is_user(), "timer interrupted the kernel");
+        assert!(
+            frame.is_user(),
+            "timer interrupted kernel outside the idle context"
+        );
         let process = self.processes[slot].as_mut().unwrap();
         process.ticks += 1;
         process.regs = *frame;
         #[cfg(feature = "guest-test")]
         if let Role::Worker(index) = process.role {
-            if frame.r12 > self.test.last_work[index] {
-                self.test.last_work[index] = frame.r12;
-                self.test.progress[index] += 1;
-                if self.test.faults == ALL_FAULTS {
-                    self.test.after_fault[index] += 1;
-                }
-            }
-            if self.test.faults == ALL_FAULTS
-                && self.ticks >= self.test.faults_complete_at + 4
-                && self.init_exit == Some(0)
-                && self
-                    .processes
-                    .iter()
-                    .flatten()
-                    .all(|p| matches!(p.role, Role::Worker(_)))
-                && self.test.progress.iter().all(|&count| count >= 2)
-            {
-                self.memory.activate(None);
-                for index in 0..SLOTS {
-                    if let Some(process) = self.processes[index].take() {
-                        self.dispose(process);
-                    }
-                }
+            self.sample_worker(cpu, index, frame.r12);
+            if self.test.draining {
+                let process = self.cleanup(slot);
+                self.dispose(process);
             }
         }
-        self.select(Some(slot))
+        self.select(cpu, Some(slot), frame)
+    }
+
+    #[cfg(feature = "guest-test")]
+    fn sample_worker(&mut self, cpu: usize, index: usize, work: u64) {
+        if work > self.test.last_work[index] {
+            self.test.last_work[index] = work;
+            self.test.progress[index] += 1;
+            self.test.cpu_mask |= 1 << cpu;
+            if self.test.faults == ALL_FAULTS {
+                self.test.after_fault[index] += 1;
+            }
+            if self.cpus[..self.cpu_count].iter().enumerate().any(|(other, state)| {
+                if cpu == other {
+                    return false;
+                }
+                state.current.and_then(|slot| self.processes[slot].as_ref())
+                    .is_some_and(|p| matches!(p.role, Role::Worker(worker) if self.test.progress[worker] > 0))
+            }) {
+                self.test.overlaps += 1;
+            }
+        }
+        let workers = self.cpu_count.max(2);
+        if self.test.faults == ALL_FAULTS
+            && self.ticks >= self.test.faults_complete_at + 4
+            && self.init_exit == Some(0)
+            && self
+                .processes
+                .iter()
+                .flatten()
+                .all(|p| matches!(p.role, Role::Worker(_)))
+            && self.test.progress[..workers]
+                .iter()
+                .all(|&count| count >= 2)
+            && (self.cpu_count == 1 || self.test.overlaps > 0)
+        {
+            // Each running worker retires on its own CPU after switching
+            // off its CR3. Ready workers are allowed a final timer slice.
+            self.test.draining = true;
+        }
     }
 
     fn device_call(&mut self, slot: usize, frame: &Context) -> Result<i64, i64> {
@@ -691,7 +800,7 @@ impl Scheduler {
         }
     }
 
-    fn syscall(&mut self, frame: &mut Context, slot: usize) -> *mut Context {
+    fn syscall(&mut self, cpu: usize, frame: &mut Context, slot: usize) -> *mut Context {
         let process = self.processes[slot].as_mut().unwrap();
         frame.rax = match frame.rax {
             call::ABI_VERSION => {
@@ -704,11 +813,12 @@ impl Scheduler {
                 abi::VERSION
             }
             call::CLOCK => self.ticks,
+            call::CPU_COUNT => self.cpu_count as u64,
             call::WRITE => debug_write(&self.memory, process, frame.rdi, frame.rsi) as u64,
             call::YIELD => {
                 frame.rax = 0;
                 process.regs = *frame;
-                return self.select(Some(slot));
+                return self.select(cpu, Some(slot), frame);
             }
             call::EXIT => {
                 let process = self.cleanup(slot);
@@ -730,19 +840,19 @@ impl Scheduler {
                     .push(self.ticks, Event::Exit, process.pid, frame.rdi);
                 self.publish_exit(&process, lifecycle::EXIT | (frame.rdi & 0xff));
                 self.dispose(process);
-                return self.select(Some(slot));
+                return self.select(cpu, Some(slot), frame);
             }
             call::ENDPOINT => {
                 let result = self.create_endpoint(slot, frame.rdi);
-                self.result(result)
+                self.result(slot, result)
             }
             call::SEND => {
                 let result = self.send(slot, frame.rdi, frame.rsi, frame.rdx);
-                self.result(result)
+                self.result(slot, result)
             }
             call::CAP_CLOSE => {
                 let result = self.close(slot, frame.rdi);
-                self.result(result)
+                self.result(slot, result)
             }
             call::CAP_DUP => {
                 let result = self
@@ -750,15 +860,15 @@ impl Scheduler {
                     .and_then(|cap| cap.attenuate(frame.rsi))
                     .and_then(|cap| self.delegated(slot, cap))
                     .map(|handle| handle as i64);
-                self.result(result)
+                self.result(slot, result)
             }
             call::SPAWN => {
                 let result = self.child(slot, frame.rdi, frame.rsi, frame.rdx);
-                self.result(result)
+                self.result(slot, result)
             }
             call::CANCEL_RECEIVE => {
                 let result = self.cancel_receive(slot, frame.rdi, frame.rsi);
-                self.result(result)
+                self.result(slot, result)
             }
             call::BOOT_HANDLE => {
                 if matches!(process.role, Role::Init) && frame.rdi < self.boot_handles.len() as u64
@@ -774,28 +884,25 @@ impl Scheduler {
             | call::BLOCK_READ
             | call::BLOCK_WRITE => {
                 let result = self.device_call(slot, frame);
-                self.result(result)
+                self.result(slot, result)
             }
             call::RECEIVE | call::RECEIVE_UNTIL => match self.receive(slot, frame) {
                 Ok(Some(value)) => value as u64,
-                Ok(None) => return self.select(Some(slot)),
-                Err(error) => self.result(Err(error)),
+                Ok(None) => return self.select(cpu, Some(slot), frame),
+                Err(error) => self.result(slot, Err(error)),
             },
             _ => error::NO_SYSCALL as u64,
         };
         frame
     }
 
-    fn result(&mut self, result: Result<i64, i64>) -> u64 {
+    fn result(&mut self, slot: usize, result: Result<i64, i64>) -> u64 {
         if matches!(
             result,
             Err(error::DENIED | error::WRONG_TYPE | error::INVALID_HANDLE)
         ) {
             self.ipc.rejected += 1;
-            let pid = self
-                .current
-                .and_then(|slot| self.processes[slot].as_ref())
-                .map_or(0, |p| p.pid);
+            let pid = self.processes[slot].as_ref().unwrap().pid;
             self.trace.push(
                 self.ticks,
                 Event::Reject,
@@ -806,7 +913,7 @@ impl Scheduler {
         result.unwrap_or_else(|error| error) as u64
     }
 
-    fn fault(&mut self, frame: &Context, slot: usize) -> *mut Context {
+    fn fault(&mut self, cpu: usize, frame: &mut Context, slot: usize) -> *mut Context {
         let address = if frame.vector == 14 {
             arch::fault_address()
         } else {
@@ -851,31 +958,56 @@ impl Scheduler {
         }
         self.publish_exit(&process, lifecycle::FAULT | frame.vector);
         self.dispose(process);
-        self.select(Some(slot))
+        self.select(cpu, Some(slot), frame)
     }
 }
 
+pub fn init_secondary(cpu: usize, lapic: u32) {
+    let state = SCHEDULER.lock();
+    let scheduler = state
+        .as_ref()
+        .expect("scheduler initialized before AP startup");
+    assert!((1..scheduler.cpu_count).contains(&cpu));
+    assert_eq!(timer::local_id(), lapic);
+    scheduler.memory.activate(None);
+    let stacks = scheduler.cpus[cpu].stacks;
+    arch::init_cpu(cpu, stacks.emergency);
+    arch::kernel_stacks(cpu, stacks.entry, stacks.emergency);
+    arch::enable_page_protection();
+    arch::disable_float();
+    scheduler.timer.start();
+    crate::log!("SMP cpu={cpu} lapic={lapic} online");
+}
+
+pub fn enter() {
+    // SAFETY: local IF is clear and this CPU's GDT, TSS and IDT are live.
+    unsafe { asm!("int 0x81", clobber_abi("C")) };
+}
+
 pub fn interrupt(frame: &mut Context) -> *mut Context {
-    // SAFETY: all scheduler gates clear IF. On the sole CPU state is
-    // exclusively borrowed until the dispatcher returns the selected frame.
-    let scheduler = unsafe { &mut *addr_of_mut!(SCHEDULER) }
-        .as_mut()
-        .expect("scheduler initialized");
+    let cpu = arch::cpu_index();
+    let mut state = SCHEDULER.lock();
+    let scheduler = state.as_mut().expect("scheduler initialized");
+    assert!(cpu < scheduler.cpu_count);
     if frame.vector == u64::from(START_VECTOR) {
-        assert!(scheduler.current.is_none() && !frame.is_user());
-        scheduler.bootstrap = *frame;
-        return scheduler.select(None);
+        assert!(scheduler.cpus[cpu].current.is_none() && !frame.is_user());
+        if cpu == 0 {
+            scheduler.bootstrap = Some(*frame);
+        }
+        return scheduler.select(cpu, None, frame);
     }
     if frame.vector == u64::from(timer::VECTOR) {
-        return scheduler.timer(frame);
+        return scheduler.timer(cpu, frame);
     }
 
     assert!(frame.is_user());
-    let slot = scheduler.current.expect("user trap without a process");
+    let slot = scheduler.cpus[cpu]
+        .current
+        .expect("user trap without a process");
     if frame.vector == u64::from(abi::VECTOR) {
-        scheduler.syscall(frame, slot)
+        scheduler.syscall(cpu, frame, slot)
     } else {
-        scheduler.fault(frame, slot)
+        scheduler.fault(cpu, frame, slot)
     }
 }
 

@@ -88,6 +88,7 @@ impl Guest {
         require(&boot, " cpl=3")?;
         require(&boot, "Brizna serial shell")?;
         require(&boot, "BOOT ready")?;
+        super::smp::validate(&boot, super::smp::configured_cpus()?, false)?;
         if boot.matches("BOOT brizna ").count() != 1 {
             return Err("guest shell did not start in exactly one kernel boot".into());
         }
@@ -178,6 +179,11 @@ pub fn test(project: &Project) -> Result<()> {
         let mut guest = Guest::start(project, &iso, &disk, logs.join("1-session.log"))?;
         require(&guest.command("help")?, "ping NAME VALUE")?;
         require(&guest.command("abi")?, "Ring 3")?;
+        let cpus = super::smp::configured_cpus()?;
+        require(
+            &guest.command("cpus")?,
+            &format!("\n{cpus} logical CPUs online\n"),
+        )?;
         let initial = guest.command("services")?;
         let original = pid(&initial, "echo")?;
         let counter = pid(&initial, "counter")?;

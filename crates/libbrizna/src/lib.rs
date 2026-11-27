@@ -33,6 +33,11 @@ pub fn clock() -> u64 {
 }
 
 #[cfg(target_os = "none")]
+pub fn cpu_count() -> u64 {
+    syscall(call::CPU_COUNT, 0, 0, 0) as u64
+}
+
+#[cfg(target_os = "none")]
 pub fn exit(status: u64) -> ! {
     let _ = syscall(call::EXIT, status, 0, 0);
     // SAFETY: if the kernel violated the non-returning ABI, terminate through a real invalid opcode.

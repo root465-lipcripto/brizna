@@ -59,3 +59,4 @@ mean deadline expired and cancelled, respectively.
 | 16 | Console ready | console capability | publishes one normal-boot marker |
 | 17 | Block read | disk capability, sector, destination | 0 after one sector |
 | 18 | Block write | disk capability, sector, source | 0 after one sector and flush |
+| 19 | CPU count | none | logical CPUs online |

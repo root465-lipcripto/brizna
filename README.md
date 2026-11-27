@@ -8,11 +8,11 @@ Brizna is an experimental x86-64 microkernel written in Rust. It explores
 capability-based isolation, message passing and recoverable user-space
 services.
 
-**0.0.2 development snapshot.** Boots on a single virtual CPU under
+**0.0.3 development snapshot.** Boots one to eight virtual CPUs under
 QEMU and OVMF. A Ring 3 serial shell talks to a user-space service registry
 over IPC and to a small persistent file store layered over an ATA driver.
 Services have independent restart budgets. The kernel provides isolated
-paging, preemptive scheduling, guarded kernel-entry stacks and
+paging, preemptive SMP scheduling, per-CPU guarded stacks and
 capability-checked IPC with receive deadlines and cancellation.
 
 ```mermaid
@@ -40,7 +40,9 @@ cargo xtask doctor
 cargo xtask run
 ```
 
-At `brizna>`, try `help`, `services`, `ping echo 41`,
+QEMU defaults to two vCPUs. Set `BRIZNA_CPUS=4` to boot four, or set it
+to 1 for the single-CPU configuration. At `brizna>`, try `cpus`, `help`,
+`services`, `ping echo 41`,
 `write memo hello` and `cat memo`. The disk image is created on demand at
 `.local/storage.img` and kept across boots. Stop QEMU with Ctrl+C.
 
@@ -57,7 +59,7 @@ image build downloads a checksum-pinned Limine release. The
 ## Project references
 
 - [Architecture](docs/architecture.md) and [research](docs/research.md)
-- [Boot](docs/boot.md), [memory](docs/memory.md) and [scheduler](docs/scheduler.md)
+- [Boot](docs/boot.md), [memory](docs/memory.md), [scheduler](docs/scheduler.md) and [SMP](docs/smp.md)
 - [Process model](docs/process-model.md), [syscall ABI](docs/syscall-abi.md) and [capabilities](docs/capabilities.md)
 - [IPC](docs/ipc.md), [serial and storage](docs/console-storage.md) and [service registry](docs/registry.md)
 - [User space](docs/userland.md), [supervisor fixture](docs/supervisor.md) and [limits](docs/limitations.md)

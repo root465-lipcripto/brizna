@@ -9,6 +9,8 @@ mod ipc;
 mod memory;
 mod scheduler;
 mod serial;
+mod smp;
+mod spin;
 mod trace;
 
 use core::panic::PanicInfo;

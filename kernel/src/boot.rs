@@ -1,4 +1,9 @@
-use core::{cell::UnsafeCell, ffi::CStr, ptr, slice};
+use core::{
+    cell::UnsafeCell,
+    ffi::CStr,
+    ptr, slice,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 const COMMON: [u64; 2] = [0xc7b1_dd30_df4c_8b88, 0x0a82_e883_a194_f07b];
 const REVISION: u64 = 6;
@@ -117,6 +122,77 @@ pub fn program(name: &str) -> &'static [u8] {
     result.unwrap_or_else(|| panic!("missing program {name}"))
 }
 
+#[repr(C)]
+pub struct CpuInfo {
+    processor_id: u32,
+    lapic_id: u32,
+    reserved: u64,
+    entry: AtomicUsize,
+    argument: AtomicUsize,
+}
+
+#[repr(C)]
+struct Processors {
+    revision: u64,
+    flags: u32,
+    bsp_lapic_id: u32,
+    count: u64,
+    entries: *const *const CpuInfo,
+}
+
+impl Processors {
+    fn entries(&self) -> &[*const CpuInfo] {
+        assert!(
+            (1..=crate::smp::MAX_CPUS as u64).contains(&self.count),
+            "unsupported CPU count"
+        );
+        assert!(!self.entries.is_null() && self.entries.is_aligned());
+        // SAFETY: Limine's retained processor pointer array has the validated length.
+        unsafe { slice::from_raw_parts(self.entries, self.count as usize) }
+    }
+}
+
+pub fn cpu_count() -> usize {
+    SMP.get()
+        .expect("missing Limine MP response")
+        .entries()
+        .len()
+}
+
+pub fn start_processors(entry: extern "C" fn(*const CpuInfo) -> !) -> usize {
+    let response = SMP.get().expect("missing Limine MP response");
+    let entries = response.entries();
+    let mut bsp = false;
+    let mut next = 1;
+    let mut ids = [0; crate::smp::MAX_CPUS];
+    for (index, &pointer) in entries.iter().enumerate() {
+        assert!(!pointer.is_null() && pointer.is_aligned());
+        // SAFETY: Limine owns these descriptors for the duration of the boot.
+        let info = unsafe { &*pointer };
+        assert!(!ids[..index].contains(&info.lapic_id), "duplicate LAPIC ID");
+        ids[index] = info.lapic_id;
+        if info.lapic_id == response.bsp_lapic_id {
+            bsp = true;
+            assert_eq!(crate::arch::timer::local_id(), info.lapic_id);
+        } else {
+            info.argument.store(next, Ordering::Relaxed);
+            assert_eq!(info.entry.swap(entry as usize, Ordering::Release), 0);
+            next += 1;
+        }
+    }
+    assert!(bsp);
+    assert_eq!(next, entries.len());
+    next
+}
+
+/// # Safety
+/// Called only by the Limine AP entry while the boot descriptor is retained.
+pub unsafe fn processor_identity(info: *const CpuInfo) -> (usize, u32) {
+    // SAFETY: the caller is running from a Limine-supplied descriptor.
+    let info = unsafe { &*info };
+    (info.argument.load(Ordering::Relaxed), info.lapic_id)
+}
+
 #[used]
 #[unsafe(link_section = ".limine_requests_start")]
 static START: [u64; 4] = [
@@ -144,6 +220,10 @@ static HHDM: Request<Value> = Request::new([0x48dc_f1cb_8ad2_b852, 0x6398_4e95_9
 #[unsafe(link_section = ".limine_requests")]
 static PAGING: Request<Value, [u64; 3]> =
     Request::new([0x95c1_a0ed_ab09_44cb, 0xa4e5_cb38_42f7_488a], [0; 3]);
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static SMP: Request<Processors, u64> =
+    Request::new([0x95a6_7b81_9a1b_857e, 0xa0b6_1b72_3b6a_73e0], 1);
 #[used]
 #[unsafe(link_section = ".limine_requests")]
 static STACK: Request<u64, u64> =

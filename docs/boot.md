@@ -21,3 +21,8 @@ Entry stubs normalize hardware error codes to a vector/error pair, save
 all 15 general-purpose registers, clear DF before calling Rust, and align
 the call stack to the AMD64 ABI. IRETQ restores the hardware frame,
 including RFLAGS. No floating-point or vector state is saved.
+
+After memory initialization the BSP prepares per-CPU guarded stacks and
+publishes the application processor entry points to Limine. The processors
+enter the scheduler only after their GDT, TSS, IDT and APIC timers are ready.
+See [SMP](smp.md) for the boot barrier and locking model.

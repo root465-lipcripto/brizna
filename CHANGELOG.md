@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.3 (development)
+
+- Start up to eight logical CPUs through the Limine multiprocessor protocol.
+- Dispatch Ring 3 processes concurrently with per-CPU descriptors, stacks and timers.
+- Verify CPU bring-up and overlapping user progress, and expose the online CPU count in the shell.
+
 ## 0.0.2 (development)
 
 - Boot a Ring 3 serial shell with capability-gated COM1 and ATA access.

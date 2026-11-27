@@ -1,11 +1,12 @@
 # Development status
 
-**Version** 0.0.2 development snapshot.
+**Version** 0.0.3 development snapshot.
 
 | Subsystem | State | Verification |
 | --- | --- | --- |
 | UEFI, memory, APIC scheduler and Ring 3 | Implemented and tested | Limine boot, exception paths, page isolation and preemptive progress |
-| Kernel-entry and idle stack guards | Implemented and tested | Page-table checks of both boundaries, supervisor and NX permissions |
+| SMP start and multi-CPU scheduling | Implemented and tested | Local APIC IDs, per-CPU timers and Ring 3 progress on every enabled vCPU |
+| Per-CPU kernel-entry, idle and double-fault stack guards | Implemented and tested | Page-table checks of both boundaries, supervisor and NX permissions |
 | Capability IPC | Implemented and tested | FIFO, authority, blocking, closure, deadline and authorized cancellation |
 | COM1 shell | Implemented and tested | Scripted guest serial sessions, architectural CPL and command responses |
 | Registry and per-service recovery | Implemented and tested | Registration, duplicate rejection, stop, independent restart, unaffected counter and restart budget |

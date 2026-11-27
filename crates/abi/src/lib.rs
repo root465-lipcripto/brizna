@@ -27,6 +27,7 @@ pub mod call {
     pub const CONSOLE_READY: u64 = 16;
     pub const BLOCK_READ: u64 = 17;
     pub const BLOCK_WRITE: u64 = 18;
+    pub const CPU_COUNT: u64 = 19;
 }
 
 pub mod error {

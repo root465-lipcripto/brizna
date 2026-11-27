@@ -1,4 +1,5 @@
 mod session;
+mod smp;
 mod trace;
 
 use std::{
@@ -36,6 +37,7 @@ const BOOT_TESTS: &[&str] = &[
     "recovery.restart",
     "recovery.continuity",
     "recovery.restart_limit",
+    "scheduler.smp",
     "boot.ready",
 ];
 
@@ -280,6 +282,7 @@ impl Project {
         if !(64..=4096).contains(&mib) {
             return Err("BRIZNA_MEMORY must be between 64 and 4096 MiB".into());
         }
+        let cpus = smp::configured_cpus()?.to_string();
         let mut command = self.tool("qemu-system-x86_64");
         let roms = self.root.join(".local/host/usr/share/qemu");
         if roms.is_dir() {
@@ -299,7 +302,7 @@ impl Project {
                 "-m",
                 &memory,
                 "-smp",
-                "1",
+                &cpus,
                 "-display",
                 "none",
                 "-monitor",
@@ -343,6 +346,7 @@ impl Project {
         let _ = child.wait();
         let log = fs::read_to_string(&serial)?;
         result?;
+        smp::validate(&log, smp::configured_cpus()?, false)?;
         trace::Trace::parse(&log)?.verify_recovery()?;
         println!(
             "Normal ISO booted and completed recovery. Serial log at {}",
@@ -370,6 +374,7 @@ impl Project {
         let status = status?;
         println!("QEMU status {status}. Serial log at {}", serial.display());
         validate(&log, status.code(), BOOT_TESTS)?;
+        smp::validate(&log, smp::configured_cpus()?, true)?;
         trace::Trace::parse(&log)?.verify_recovery()?;
         println!("{} guest assertions passed", BOOT_TESTS.len());
         Ok(())

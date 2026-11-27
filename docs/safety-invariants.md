@@ -1,7 +1,7 @@
 # Safety invariants
 
-- The kernel runs on one boot CPU. Maskable interrupts stay disabled until
-  the descriptor and stack state is complete. Bootstrap and panic logging
+- Each CPU keeps maskable interrupts disabled until its descriptor and
+  stack state is complete. Bootstrap and panic logging
   uses bounded polled I/O without allocation or a lock.
 - Descriptor tables and the TSS have a permanent kernel mapping. The double
   fault IST points to a separate aligned kernel stack.
@@ -14,7 +14,7 @@
   Privileged assembly is contained in the architecture module.
 
 - Frame releases must refer to an allocated Limine usable frame. Page-table
-  modifications are serialized on the only CPU. CR3 roots share supervisor
+  modifications are serialized by the dispatcher lock. CR3 roots share supervisor
   mappings, and an active root is never freed.
 - The supervisor heap has dedicated backing frames and page-table branches.
   A heap token moves into the allocator on free, and no heap mutation occurs
@@ -23,7 +23,7 @@
 - User ELF bytes come from retained Limine modules. Occupied image pages
   are mapped with immutable initial modes, written only through owned
   physical frames during load, and released on partial failure.
-- The selected process stack and saved frame stay mapped when CR3 switches.
+- The local entry stack and interrupt frame stay mapped when CR3 switches.
   No floating-point or SIMD context is live. CR0.TS and the bare-metal
   target's integer calling convention enforce this initial restriction.
 - Bounded debug writes copy page by page into kernel storage. Kernel
@@ -36,13 +36,14 @@
   the child runnable. A notification reservation holds a bounded queue
   slot until the child terminates or spawn rolls back.
 - User exit and fault switch to the kernel root before freeing the former
-  address space. IRQ dispatch holds no lock while switching contexts.
+  address space. Dispatch holds the lock through context selection and CR3
+  switch, and releases it before the assembly return.
 - Trace export contains PIDs, event tags and bounded metadata. No raw
   virtual addresses or user message payloads are included in trace records.
 
-- Kernel-entry and idle stacks share supervisor-only mappings across all
-  CR3 roots. Their two guard pages remain unmapped. The per-process
-  stack selection updates TSS RSP0 before any Ring 3 return.
+- Per-CPU kernel-entry, idle and double-fault stacks share supervisor-only
+  mappings across all CR3 roots. Their two guard pages remain unmapped.
+  TSS RSP0 points to the current CPU's kernel-entry stack.
 - ATA PIO touches one device on the QEMU primary channel. Syscall
   dispatch checks the whole user buffer and the bounded sector-range
   before port I/O. All command and status paths use finite polling.

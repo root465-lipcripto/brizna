@@ -11,7 +11,7 @@ cargo xtask image
 cargo xtask test
 ```
 
-The test harness launches a fresh VM with one virtual CPU, no NIC, a 45 s
+The test harness launches a fresh VM with two virtual CPUs by default, no NIC, a 45 s
 deadline, read-only OVMF code, and a file-backed COM1 log. The default is
 TCG with 192 MiB. Set `BRIZNA_ACCEL=kvm` when supported and
 `BRIZNA_MEMORY` to select a different RAM size in MiB.
@@ -58,3 +58,9 @@ newest record in the fixture, verifies fallback and verifies that deletion
 survives another reboot. Transcripts live under
 `target/brizna/session-test/`. The runner does not use the session disk
 created by `cargo xtask run`.
+
+Use `BRIZNA_CPUS=1`, 2, 4 or 8 to exercise different CPU counts with
+`cargo xtask test`. The runner requires unique online and LAPIC IDs
+for every configured vCPU and CPU-bound Ring 3 progress across the
+full expected CPU mask. The hosted workflow covers 1, 2 and 4 vCPUs
+and runs the serial session on 4 vCPUs.

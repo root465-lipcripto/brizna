@@ -11,6 +11,8 @@ global_asm!(include_str!("entry.S"));
 const KERNEL_CODE: u16 = 8;
 const KERNEL_DATA: u16 = 16;
 const TSS_SELECTOR: u16 = 40;
+const CPU_INDEX_MSR: u32 = 0xc000_0102;
+use crate::smp::MAX_CPUS;
 
 #[repr(C, packed)]
 struct TaskState {
@@ -23,7 +25,7 @@ struct TaskState {
     io_map: u16,
 }
 
-static mut TSS: TaskState = TaskState {
+const EMPTY_TSS: TaskState = TaskState {
     reserved: 0,
     rsp: [0; 3],
     reserved2: 0,
@@ -32,7 +34,8 @@ static mut TSS: TaskState = TaskState {
     reserved4: 0,
     io_map: size_of::<TaskState>() as u16,
 };
-static mut GDT: [u64; 7] = [
+static mut TSS: [TaskState; MAX_CPUS] = [EMPTY_TSS; MAX_CPUS];
+const BASE_GDT: [u64; 7] = [
     0,
     0x00af_9a00_0000_ffff,
     0x00cf_9200_0000_ffff,
@@ -41,6 +44,8 @@ static mut GDT: [u64; 7] = [
     0,
     0,
 ];
+
+static mut GDT: [[u64; 7]; MAX_CPUS] = [BASE_GDT; MAX_CPUS];
 
 #[repr(C, align(16))]
 struct Stack([u8; 16 * 1024]);
@@ -103,33 +108,9 @@ unsafe extern "C" {
 }
 
 pub fn init() {
-    let tss = addr_of_mut!(TSS);
-    let gdt = addr_of_mut!(GDT);
     let idt = addr_of_mut!(IDT);
-    let base = tss as u64;
-    let limit = size_of::<TaskState>() as u64 - 1;
-    let emerg_top = addr_of_mut!(EMERGENCY_STACK) as u64 + size_of::<Stack>() as u64;
-
-    // SAFETY: single CPU with IF clear during initialization. All three tables and
-    // the emergency stack live in permanent, supervisor-only kernel mappings.
+    // SAFETY: the BSP builds the shared IDT once, before releasing APs.
     unsafe {
-        addr_of_mut!((*tss).ist)
-            .cast::<u64>()
-            .write_unaligned(emerg_top);
-        let entries = gdt.cast::<u64>();
-        entries.add(5).write(
-            limit | ((base & 0xff_ffff) << 16) | (0x89 << 40) | ((base & 0xff00_0000) << 32),
-        );
-        entries.add(6).write(base >> 32);
-        brizna_load_gdt(
-            &TablePointer {
-                limit: (size_of::<[u64; 7]>() - 1) as u16,
-                base: gdt as u64,
-            },
-            u64::from(KERNEL_CODE),
-            u64::from(KERNEL_DATA),
-            TSS_SELECTOR,
-        );
         let entries = idt.cast::<Gate>();
         for vector in 0..256 {
             entries.add(vector).write(Gate::interrupt(
@@ -167,11 +148,44 @@ pub fn init() {
             0,
             0,
         ));
+    }
+    let emergency = addr_of_mut!(EMERGENCY_STACK) as u64 + size_of::<Stack>() as u64;
+    init_cpu(0, emergency);
+}
+
+pub fn init_cpu(slot: usize, emergency: u64) {
+    assert!(slot < MAX_CPUS);
+    // SAFETY: slot is unique to this CPU. BSP published the permanent IDT
+    // and stack mappings before releasing APs. LTR sets this CPU's busy bit.
+    unsafe {
+        let tss = addr_of_mut!(TSS).cast::<TaskState>().add(slot);
+        let gdt = addr_of_mut!(GDT).cast::<[u64; 7]>().add(slot);
+        addr_of_mut!((*tss).ist)
+            .cast::<u64>()
+            .write_unaligned(emergency);
+        let base = tss as u64;
+        let limit = size_of::<TaskState>() as u64 - 1;
+        let entries = gdt.cast::<u64>();
+        entries.add(5).write(
+            limit | ((base & 0xff_ffff) << 16) | (0x89 << 40) | ((base & 0xff00_0000) << 32),
+        );
+        entries.add(6).write(base >> 32);
+        brizna_load_gdt(
+            &TablePointer {
+                limit: (size_of::<[u64; 7]>() - 1) as u16,
+                base: gdt as u64,
+            },
+            u64::from(KERNEL_CODE),
+            u64::from(KERNEL_DATA),
+            TSS_SELECTOR,
+        );
         let pointer = TablePointer {
             limit: (size_of::<[Gate; 256]>() - 1) as u16,
-            base: idt as u64,
+            base: addr_of_mut!(IDT) as u64,
         };
         asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags));
+        asm!("wrmsr", in("ecx") CPU_INDEX_MSR, in("eax") slot as u32,
+            in("edx") 0u32, options(nostack, preserves_flags));
     }
 
     let (cs, tr, cr0, cr4): (u16, u16, u64, u64);
@@ -190,11 +204,13 @@ pub fn init() {
         0,
         "CPU is outside long mode"
     );
-    crate::log!(
-        "BOOT x86_64 long mode cs={:#x} tr={:#x} GDT/IDT/TSS active",
-        cs,
-        tr
-    );
+    if slot == 0 {
+        crate::log!(
+            "BOOT x86_64 long mode cs={:#x} tr={:#x} GDT/IDT/TSS active",
+            cs,
+            tr
+        );
+    }
 }
 
 // Mirrors entry.S, including the five words pushed by IA-32e interrupt entry.
@@ -369,15 +385,22 @@ pub fn enable_page_protection() {
     unsafe { asm!("mov cr0, {}", in(reg) cr0, options(nostack, preserves_flags)) };
 }
 
-pub fn kernel_stack(top: u64) {
-    assert!(top.is_multiple_of(16));
-    // SAFETY: the caller supplies the selected process's permanently mapped
-    // kernel stack. IF is off and no other CPU can use this TSS.
+pub fn cpu_index() -> usize {
+    read_msr(CPU_INDEX_MSR) as usize
+}
+
+pub fn kernel_stacks(slot: usize, entry: u64, emergency: u64) {
+    assert!(slot < MAX_CPUS && entry.is_multiple_of(16) && emergency.is_multiple_of(16));
+    // SAFETY: only the current CPU touches its TSS fields with IF clear.
     unsafe {
-        addr_of_mut!((*addr_of_mut!(TSS)).rsp)
+        let tss = addr_of_mut!(TSS).cast::<TaskState>().add(slot);
+        addr_of_mut!((*tss).rsp)
             .cast::<u64>()
-            .write_unaligned(top)
-    };
+            .write_unaligned(entry);
+        addr_of_mut!((*tss).ist)
+            .cast::<u64>()
+            .write_unaligned(emergency);
+    }
 }
 
 pub fn fault_address() -> u64 {

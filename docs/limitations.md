@@ -1,12 +1,15 @@
 # Current limits
 
-- **Platform.** The supported development target is a single x86-64 CPU
-  under QEMU's i440FX PC with OVMF and a local APIC. The physical frame
+- **Platform.** The supported development target is one to eight x86-64
+  vCPUs under QEMU's i440FX PC with OVMF and local APIC timers. The physical frame
   bitmap covers the first 4 GiB. The clock reports APIC ticks.
-- **Execution.** One integer thread per process. FPU, SIMD, TLS, SMP,
+- **Execution.** One integer thread per process. FPU, SIMD, TLS,
   dynamic linking, POSIX and Linux compatibility remain out of scope.
-  Entry and idle stacks have guard pages. The boot and emergency stacks
-  retain their separate early-boot arrangements.
+  Per-CPU entry, idle and double-fault stacks have guard pages. Early
+  boot retains the firmware-provided bootstrap stack arrangement.
+- **SMP.** A global kernel lock serializes dispatch. Idle wakeups poll on
+  local timer ticks. CPU hotplug, reschedule IPIs and live page-table
+  changes across CPUs are outside this implementation.
 - **IPC.** Messages have a fixed size. Waiting receives accept a deadline
   and can be cancelled by a holder of that endpoint's Cancel right.
   Send remains non-blocking. Capability grants happen through spawn and
