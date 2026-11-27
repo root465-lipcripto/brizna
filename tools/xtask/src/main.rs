@@ -15,6 +15,9 @@ const BOOT_TESTS: &[&str] = &[
     "boot.protocol",
     "boot.tables",
     "boot.breakpoint",
+    "memory.frames",
+    "memory.heap",
+    "memory.paging",
     "boot.ready",
 ];
 

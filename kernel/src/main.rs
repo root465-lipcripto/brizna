@@ -3,6 +3,7 @@
 
 mod arch;
 mod boot;
+mod memory;
 mod serial;
 
 use core::panic::PanicInfo;
@@ -31,6 +32,7 @@ extern "C" fn _start() -> ! {
         arch::probe_exception();
         test_pass("boot.breakpoint");
     }
+    let _memory = memory::Memory::init(&boot);
     log!("BOOT ready");
     test_pass("boot.ready");
     #[cfg(feature = "guest-test")]

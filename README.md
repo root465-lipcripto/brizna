@@ -12,7 +12,8 @@ user-space services.
 
 The kernel boots through Limine under QEMU/OVMF, validates the firmware
 memory map, initializes COM1 and installs its own GDT, IDT and TSS. The
-guest test build exercises a real CPU breakpoint exception. User-mode
+guest test build exercises a real CPU breakpoint exception. Brizna owns
+physical frames, a mapped kernel heap and private lower-half page tables. User-mode
 execution, IPC, capabilities and recovery are roadmap milestones.
 
 ```mermaid
@@ -46,6 +47,7 @@ Use Ctrl+C to stop an interactive QEMU run. The
 ## Project references
 
 - [Boot sequence](docs/boot.md)
+- [Memory ownership and paging](docs/memory.md)
 - [Architecture sources](docs/research.md)
 - [Kernel invariants](docs/safety-invariants.md)
 - [Roadmap](ROADMAP.md) and [changelog](CHANGELOG.md)

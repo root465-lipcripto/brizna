@@ -257,3 +257,19 @@ pub fn out8(port: u16, byte: u8) {
         asm!("out dx, al", in("dx") port, in("al") byte, options(nomem, nostack, preserves_flags))
     };
 }
+
+pub fn enable_page_protection() {
+    let efer = read_msr(0xc000_0080);
+    let mut cr0: u64;
+    let cr4: u64;
+    // SAFETY: these controls are valid in long mode on the boot CPU.
+    unsafe {
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+    }
+    assert_eq!(cr4 & (1 << 17), 0, "PCID is unsupported");
+    assert_ne!(efer & (1 << 11), 0, "NX is required");
+    cr0 |= 1 << 16;
+    // SAFETY: supervisor writes must honor read-only page mappings. Preserve other CR0 bits.
+    unsafe { asm!("mov cr0, {}", in(reg) cr0, options(nostack, preserves_flags)) };
+}
