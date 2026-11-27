@@ -15,8 +15,9 @@
   Send remains non-blocking. Capability grants happen through spawn and
   local duplication. The protocol has no transitive revocation.
 - **Recovery.** The registry handles four service instances from the
-  boot-granted catalog and grants its client connection to the shell.
-  Restarts create fresh process memory. Dynamic entries are volatile.
+  boot-granted catalog. The shell and the diagnostic have separate channels
+  configured at boot. Arbitrary clients cannot discover or open connections
+  at runtime. Restarts create fresh process memory. Dynamic entries are volatile.
 - **Console and storage.** Console input uses COM1. The raw IDE disk
   stores up to eight small flat files using alternate CRC-protected
   records. Multiple writers, real hardware, directories and POSIX

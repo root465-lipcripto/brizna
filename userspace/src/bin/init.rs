@@ -27,6 +27,19 @@ extern "C" fn _start(
             syscall(call::WRITE, abi::STACK_TOP - 1, 257, 0),
             error::INVALID
         );
+        assert_eq!(
+            syscall(call::SPAWN, peer, 0, abi::MAX_GRANTS as u64 + 1),
+            error::INVALID
+        );
+        assert_eq!(
+            syscall(
+                call::SPAWN,
+                peer,
+                abi::STACK_TOP - 8,
+                abi::MAX_GRANTS as u64
+            ),
+            error::FAULT
+        );
         assert_eq!(syscall(call::YIELD, 0, 0, 0), 0);
         let line = "syscall validation and yield passed";
         assert_eq!(write(line), line.len() as i64);
@@ -154,8 +167,9 @@ fn run_supervisor(supervisor: u64, service: u64, heartbeat: u64) {
 fn session(echo: u64) -> ! {
     use abi::bootstrap::*;
     use libbrizna::{boot_handle, monitor_endpoint, spawn_monitored};
-    let request = endpoint().unwrap();
-    let reply = endpoint().unwrap();
+    let admin = (endpoint().unwrap(), endpoint().unwrap());
+    let observer = (endpoint().unwrap(), endpoint().unwrap());
+    let diagnostic = (endpoint().unwrap(), endpoint().unwrap());
     let notice = monitor_endpoint().unwrap();
     let registry_program = boot_handle(REGISTRY).unwrap();
     let counter = boot_handle(COUNTER).unwrap();
@@ -163,28 +177,46 @@ fn session(echo: u64) -> ! {
         spawn_monitored(
             registry_program,
             &[
-                (request, rights::RECEIVE),
-                (reply, rights::SEND),
+                (admin.0, rights::RECEIVE),
+                (admin.1, rights::SEND),
                 (echo, rights::SPAWN),
                 (counter, rights::SPAWN),
+                (observer.0, rights::RECEIVE),
+                (observer.1, rights::SEND),
             ],
             notice,
         )
     };
     let mut registry = Some(register().unwrap());
+    let inspect = || {
+        spawn_monitored(
+            boot_handle(REGISTRY_CHECK)?,
+            &[
+                (observer.0, rights::SEND),
+                (observer.1, rights::RECEIVE),
+                (diagnostic.0, rights::RECEIVE),
+                (diagnostic.1, rights::SEND),
+            ],
+            notice,
+        )
+    };
+    let mut inspector = Some(inspect().unwrap());
     let shell = spawn_monitored(
         boot_handle(SHELL).unwrap(),
         &[
-            (request, rights::SEND),
-            (reply, rights::RECEIVE),
+            (admin.0, rights::SEND),
+            (admin.1, rights::RECEIVE),
             (boot_handle(CONSOLE).unwrap(), rights::READ | rights::WRITE),
             (boot_handle(DISK).unwrap(), rights::READ | rights::WRITE),
+            (diagnostic.0, rights::SEND),
+            (diagnostic.1, rights::RECEIVE),
         ],
         notice,
     )
     .unwrap();
     let mut shell_running = true;
     let mut restart = true;
+    let mut restart_inspector = true;
     loop {
         let stopped = receive(notice, true).unwrap();
         assert_eq!(stopped.sender, 0);
@@ -195,6 +227,13 @@ fn session(echo: u64) -> ! {
             } else {
                 "interactive shell stopped with an error"
             });
+        } else if inspector == Some(stopped.value) {
+            inspector = if restart_inspector {
+                inspect().ok()
+            } else {
+                None
+            };
+            restart_inspector = false;
         } else if registry == Some(stopped.value) {
             registry = if restart { register().ok() } else { None };
             restart = false;

@@ -13,6 +13,7 @@ use std::{
 const DISK_BYTES: u64 = 2 * 1024 * 1024;
 const PROMPT: &str = "brizna> ";
 const DEADLINE: Duration = Duration::from_secs(30);
+const REGISTRY_CHECK: &str = "\nregistry connections isolated; observer is read-only\n";
 
 pub fn persistent_disk(path: &Path) -> Result<()> {
     fs::create_dir_all(path.parent().ok_or("disk requires a parent directory")?)?;
@@ -177,7 +178,9 @@ pub fn test(project: &Project) -> Result<()> {
 
     {
         let mut guest = Guest::start(project, &iso, &disk, logs.join("1-session.log"))?;
-        require(&guest.command("help")?, "ping NAME VALUE")?;
+        let help = guest.command("help")?;
+        require(&help, "ping NAME VALUE")?;
+        require(&help, "regcheck")?;
         require(&guest.command("abi")?, "Ring 3")?;
         let cpus = super::smp::configured_cpus()?;
         require(
@@ -189,6 +192,11 @@ pub fn test(project: &Project) -> Result<()> {
         let counter = pid(&initial, "counter")?;
         require(&guest.command("ping echo 41")?, "\nreply=42\n")?;
         require(&guest.command("ping counter 10")?, "\nreply=10\n")?;
+        for _ in 0..3 {
+            require(&guest.command("regcheck")?, REGISTRY_CHECK)?;
+        }
+        require(&guest.command("status audit")?, "service not found")?;
+        require(&guest.command("ping counter 0")?, "\nreply=10\n")?;
 
         require(&guest.command("start cache echo 1")?, "\nregistered pid=")?;
         require(&guest.command("start cache echo 1")?, "already registered")?;
@@ -212,6 +220,7 @@ pub fn test(project: &Project) -> Result<()> {
         await_recovery(&mut guest, "registry disabled a service")?;
         wait_service(&mut guest, "status echo", "echo offline restarts=2")?;
         require(&guest.command("ping echo 1")?, "service offline")?;
+        require(&guest.command("regcheck")?, REGISTRY_CHECK)?;
 
         require(&guest.command("write memo first-generation")?, "\nstored\n")?;
         require(
@@ -241,7 +250,7 @@ pub fn test(project: &Project) -> Result<()> {
         guest.exit_shell()?;
     }
     println!(
-        "Ring 3 shell, independent service recovery and ATA persistence verified over four boots."
+        "Ring 3 shell, isolated registry connections, service recovery and ATA persistence verified over four boots."
     );
     println!("Session logs at {}", logs.display());
     Ok(())

@@ -11,7 +11,8 @@
 | COM1 shell | Implemented and tested | Scripted guest serial sessions, architectural CPL and command responses |
 | Registry and per-service recovery | Implemented and tested | Registration, duplicate rejection, stop, independent restart, unaffected counter and restart budget |
 | ATA PIO and persistent user-space file store | Implemented and tested | Write, reboot, corrupt-copy fallback, delete and reboot over a retained disk |
-| General client discovery and persistence | Partial | One client endpoint pair, fixed boot catalog and volatile registry state |
+| Independent registry connections | Implemented and tested | Two boot-granted pairs, distinct replies for equal tokens, and read-only diagnostic rights |
+| General client discovery and persistence | Partial | Client channels and catalog configured at boot, volatile registry state |
 | Additional hardware and filesystem support | Future work | Scope described in [current limits](limitations.md) |
 
 The hosted workflow covers formatting, host tests, target lints, ordinary

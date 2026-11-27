@@ -52,7 +52,7 @@ pub mod fixture {
 }
 
 pub const QUEUE_DEPTH: usize = 4;
-pub const MAX_GRANTS: usize = 4;
+pub const MAX_GRANTS: usize = 6;
 pub const MESSAGE_BYTES: usize = 24;
 
 pub mod rights {
@@ -130,7 +130,8 @@ pub mod bootstrap {
     pub const COUNTER: usize = 2;
     pub const CONSOLE: usize = 3;
     pub const DISK: usize = 4;
-    pub const COUNT: usize = 5;
+    pub const REGISTRY_CHECK: usize = 5;
+    pub const COUNT: usize = 6;
 }
 
 pub mod storage {
@@ -159,6 +160,12 @@ pub mod registry {
     pub const INVALID: u64 = 4;
     pub const OFFLINE: u64 = 5;
     pub const TIMEOUT: u64 = 6;
+    pub const DENIED: u64 = 7;
+    pub const TOKEN_MASK: u64 = 0xffff_ffff_0000_0000;
+
+    pub const fn token(sequence: u32) -> u64 {
+        (sequence as u64) << 32
+    }
 
     pub fn name_key(name: &str) -> Option<u64> {
         let mut bytes = [0; 8];

@@ -11,6 +11,7 @@ services.
 **0.0.3 development snapshot.** Boots one to eight virtual CPUs under
 QEMU and OVMF. A Ring 3 serial shell talks to a user-space service registry
 over IPC and to a small persistent file store layered over an ATA driver.
+A separate diagnostic can query the registry through its own read-only connection.
 Services have independent restart budgets. The kernel provides isolated
 paging, preemptive SMP scheduling, per-CPU guarded stacks and
 capability-checked IPC with receive deadlines and cancellation.
@@ -22,6 +23,8 @@ flowchart LR
     Runtime --> Init["Ring 3 · init"]
     Init --> Shell["Ring 3 · serial shell + file store"]
     Init --> Registry["Ring 3 · service registry"]
+    Init --> Check["Ring 3 · registry diagnostic"]
+    Check <-->|"read-only channel"| Registry
     Shell <-->|"bounded IPC"| Registry
     Registry --> Echo["Ring 3 · echo"]
     Registry --> Counter["Ring 3 · counter"]
@@ -42,7 +45,7 @@ cargo xtask run
 
 QEMU defaults to two vCPUs. Set `BRIZNA_CPUS=4` to boot four, or set it
 to 1 for the single-CPU configuration. At `brizna>`, try `cpus`, `help`,
-`services`, `ping echo 41`,
+`services`, `regcheck`, `ping echo 41`,
 `write memo hello` and `cat memo`. The disk image is created on demand at
 `.local/storage.img` and kept across boots. Stop QEMU with Ctrl+C.
 

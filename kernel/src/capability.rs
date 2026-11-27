@@ -21,6 +21,7 @@ pub enum Program {
     Service,
     Heartbeat,
     Registry,
+    RegistryCheck,
     Shell,
     Counter,
 }
@@ -34,6 +35,7 @@ impl Program {
             Self::Service => "service",
             Self::Heartbeat => "heartbeat",
             Self::Registry => "registry",
+            Self::RegistryCheck => "registry-check",
             Self::Shell => "shell",
             Self::Counter => "counter",
         }

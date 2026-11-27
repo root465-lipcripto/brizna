@@ -30,7 +30,8 @@ PID. No partial line appears on invalid input. Errors include −14
 | 10 | Spawn | program, grant-array pointer, grant count | child PID |
 
 Each grant is a pair of little-endian 64-bit words (handle, rights).
-The maximum grant count is four. See [capabilities](capabilities.md)
+The maximum grant count is six. The child receives the handles in
+RDI, RSI, RDX, RCX, R8 and R9, in grant order. See [capabilities](capabilities.md)
 and [IPC](ipc.md) for rights and queue semantics.
 
 Endpoint creation takes a kind in RDI. Kind 0 creates a message endpoint.

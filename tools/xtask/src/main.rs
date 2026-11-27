@@ -435,12 +435,12 @@ fn program_names(test: bool) -> impl Iterator<Item = &'static str> {
     .into_iter()
     .chain(
         if test {
-            ["worker", "probe", ""]
+            ["worker", "probe"].as_slice()
         } else {
-            ["registry", "shell", "counter"]
+            ["registry", "shell", "counter", "registry-check"].as_slice()
         }
-        .into_iter()
-        .filter(|name| !name.is_empty()),
+        .iter()
+        .copied(),
     )
 }
 

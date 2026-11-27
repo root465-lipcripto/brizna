@@ -2,6 +2,8 @@
 
 ## 0.0.3 (development)
 
+- Give the shell and a read-only diagnostic separate registry connections, checked with `regcheck`.
+
 - Start up to eight logical CPUs through the Limine multiprocessor protocol.
 - Dispatch Ring 3 processes concurrently with per-CPU descriptors, stacks and timers.
 - Verify CPU bring-up and overlapping user progress, and expose the online CPU count in the shell.

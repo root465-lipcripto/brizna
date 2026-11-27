@@ -35,6 +35,7 @@ struct Registry {
     notice: u64,
     echo: u64,
     counter: u64,
+    service_sequence: u32,
 }
 
 impl Registry {
@@ -155,7 +156,14 @@ impl Registry {
             else {
                 return (protocol::OFFLINE, 0);
             };
-            return Self::ping(instance, message.tag & 0xffff_ffff_0000_0000, message.value);
+            // Client tokens belong to separate connections. The service sees a
+            // single registry connection and needs a distinct sequence of its own.
+            self.service_sequence = self.service_sequence.wrapping_add(1);
+            return Self::ping(
+                instance,
+                protocol::token(self.service_sequence),
+                message.value,
+            );
         }
         let Some(index) = self.find(name) else {
             return (protocol::MISSING, 0);
@@ -209,13 +217,63 @@ impl Registry {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Channel {
+    request: u64,
+    reply: u64,
+    can_manage: bool,
+}
+
+impl Channel {
+    fn respond(self, registry: &mut Registry, message: Message) {
+        registry.drain_notifications();
+        let op = message.tag & 0xff;
+        let (status, value) = if self.can_manage {
+            registry.dispatch(message)
+        } else {
+            match op {
+                protocol::LIST | protocol::LOOKUP | protocol::LIFE | protocol::RESTARTS => {
+                    registry.dispatch(message)
+                }
+                protocol::REGISTER | protocol::FAULT | protocol::STOP | protocol::PING => {
+                    (protocol::DENIED, 0)
+                }
+                _ => (protocol::INVALID, 0),
+            }
+        };
+        let _ = send(
+            self.reply,
+            (message.tag & protocol::TOKEN_MASK) | status,
+            value,
+        );
+    }
+}
+
 #[unsafe(no_mangle)]
-extern "C" fn _start(request: u64, reply: u64, echo: u64, counter: u64) -> ! {
+extern "C" fn _start(
+    admin_request: u64,
+    admin_reply: u64,
+    echo: u64,
+    counter: u64,
+    observer_request: u64,
+    observer_reply: u64,
+) -> ! {
+    let admin = Channel {
+        request: admin_request,
+        reply: admin_reply,
+        can_manage: true,
+    };
+    let observer = Channel {
+        request: observer_request,
+        reply: observer_reply,
+        can_manage: false,
+    };
     let mut registry = Registry {
         entries: [const { None }; protocol::CAPACITY as usize],
         notice: monitor_endpoint().unwrap(),
         echo,
         counter,
+        service_sequence: 0,
     };
     assert_eq!(
         registry
@@ -231,16 +289,27 @@ extern "C" fn _start(request: u64, reply: u64, echo: u64, counter: u64) -> ! {
     );
     loop {
         registry.drain_notifications();
-        match receive_for(request, 2) {
-            Ok(message) => {
-                // Process lifecycle records before serving a queued query.
-                registry.drain_notifications();
-                let (status, value) = registry.dispatch(message);
-                let _ = send(reply, (message.tag & 0xffff_ffff_0000_0000) | status, value);
+        // Handle at most one message per connection in a pass. When idle,
+        // bound the wait on the admin queue so the observer and notices progress.
+        let mut idle = true;
+        for channel in [admin, observer] {
+            match receive(channel.request, false) {
+                Ok(message) => {
+                    idle = false;
+                    channel.respond(&mut registry, message);
+                }
+                Err(error::AGAIN) => {}
+                Err(error::CLOSED) => exit(0),
+                Err(_) => exit(1),
             }
-            Err(error::TIMED_OUT) => {}
-            Err(error::CLOSED) => exit(0),
-            Err(_) => exit(1),
+        }
+        if idle {
+            match receive_for(admin.request, 2) {
+                Ok(message) => admin.respond(&mut registry, message),
+                Err(error::TIMED_OUT) => {}
+                Err(error::CLOSED) => exit(0),
+                Err(_) => exit(1),
+            }
         }
     }
 }

@@ -5,6 +5,9 @@ use abi::call;
 pub use brizna_abi as abi;
 
 #[cfg(target_os = "none")]
+pub mod registry;
+
+#[cfg(target_os = "none")]
 pub fn syscall(number: u64, a: u64, b: u64, c: u64) -> i64 {
     let result: i64;
     // SAFETY: the Brizna ABI preserves every general-purpose register except

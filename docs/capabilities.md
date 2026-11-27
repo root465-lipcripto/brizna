@@ -9,7 +9,7 @@ boot-registered program.
 
 The kernel checks object type and required rights before operations.
 Duplication and child grants require Delegate and can only reduce rights.
-A child receives fresh handles in RDI, RSI, RDX and RCX. Closing a
+A child receives up to six fresh handles in RDI, RSI, RDX, RCX, R8 and R9. Closing a
 handle deletes only that entry. Other delegated handles remain usable
 until object closure. Endpoint references are counted until the last
 capability is released. The project does not implement transitive revocation.

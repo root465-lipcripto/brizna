@@ -205,6 +205,10 @@ pub fn run(mut memory: Memory) {
                 object: Object::Device(Device::Disk),
                 rights: rights::READ | rights::WRITE | rights::DELEGATE,
             },
+            Capability {
+                object: Object::Program(Program::RegistryCheck),
+                rights: rights::SPAWN,
+            },
         ];
         scheduler.boot_handles = capabilities.map(|cap| scheduler.grant(init, cap).unwrap());
         crate::log!(
@@ -476,6 +480,8 @@ impl Scheduler {
             process.regs.rsi,
             process.regs.rdx,
             process.regs.rcx,
+            process.regs.r8,
+            process.regs.r9,
         ] = args;
         process.monitor = monitor;
         Ok(process.pid as i64)
