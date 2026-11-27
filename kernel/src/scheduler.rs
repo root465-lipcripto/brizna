@@ -8,11 +8,13 @@ use crate::{
         timer::{self, Timer},
     },
     boot,
+    capability::{Capability, Object, Program, Table},
+    ipc::Ipc,
     memory::{AddressSpace, Memory},
 };
 #[cfg(feature = "guest-test")]
 use brizna_abi::fixture;
-use brizna_abi::{self as abi, call, error};
+use brizna_abi::{self as abi, Message, call, error, rights};
 
 pub const START_VECTOR: u8 = 0x81;
 const SLOTS: usize = 8;
@@ -21,15 +23,23 @@ const STACK_SIZE: usize = 32 * 1024;
 #[repr(align(16))]
 struct Stack([u8; STACK_SIZE]);
 static mut KERNEL_STACKS: [Stack; SLOTS] = [const { Stack([0; STACK_SIZE]) }; SLOTS];
+static mut IDLE_STACK: Stack = Stack([0; STACK_SIZE]);
 static mut SCHEDULER: Option<Scheduler> = None;
 
 #[derive(Clone, Copy)]
 enum Role {
     Init,
+    Program,
     #[cfg(feature = "guest-test")]
     Worker(usize),
     #[cfg(feature = "guest-test")]
     Probe(u8),
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    endpoint: usize,
+    pointer: u64,
 }
 
 struct Process {
@@ -39,12 +49,17 @@ struct Process {
     regs: Context,
     space: AddressSpace,
     ticks: u64,
+    caps: Table,
+    waiting: Option<Pending>,
 }
 
 struct Scheduler {
     memory: Memory,
     timer: Timer,
     idle: Context,
+    bootstrap: Context,
+    ipc: Ipc,
+    next_handle: u64,
     current: Option<usize>,
     processes: [Option<Process>; SLOTS],
     ticks: u64,
@@ -70,7 +85,14 @@ pub fn run(mut memory: Memory) {
     let mut scheduler = Scheduler {
         memory,
         timer,
-        idle: Context::empty(),
+        // The idle task stays available while all live processes are blocked.
+        idle: Context::kernel(
+            idle_task as *const () as u64,
+            addr_of_mut!(IDLE_STACK) as u64 + STACK_SIZE as u64 - 8,
+        ),
+        bootstrap: Context::empty(),
+        ipc: Ipc::new(),
+        next_handle: 1,
         current: None,
         processes: [const { None }; SLOTS],
         ticks: 0,
@@ -80,18 +102,30 @@ pub fn run(mut memory: Memory) {
         #[cfg(feature = "guest-test")]
         test: Test::default(),
     };
-    scheduler.spawn("init", Role::Init, u64::from(cfg!(feature = "guest-test")));
+    let init = scheduler
+        .spawn("init", Role::Init, u64::from(cfg!(feature = "guest-test")))
+        .expect("init ELF");
+    let peer = Capability {
+        object: Object::Program(Program::Peer),
+        rights: rights::SPAWN | rights::DELEGATE,
+    };
+    let peer = scheduler
+        .grant(init, peer)
+        .expect("initial peer program cap");
+    scheduler.processes[init].as_mut().unwrap().regs.rsi = peer;
     #[cfg(feature = "guest-test")]
     {
-        let first = scheduler.spawn("worker", Role::Worker(0), 0);
+        let first = scheduler.spawn("worker", Role::Worker(0), 0).unwrap();
         let process = scheduler.processes[first].as_ref().unwrap();
         scheduler
             .memory
             .map(&process.space, fixture::PRIVATE_PAGE, Access::Write)
             .unwrap();
-        scheduler.spawn("worker", Role::Worker(1), 0);
+        scheduler.spawn("worker", Role::Worker(1), 0).unwrap();
         for index in 1..=3 {
-            scheduler.spawn("probe", Role::Probe(index), u64::from(index));
+            scheduler
+                .spawn("probe", Role::Probe(index), u64::from(index))
+                .unwrap();
         }
     }
 
@@ -114,6 +148,7 @@ pub fn run(mut memory: Memory) {
         scheduler.baseline,
         "process frames leaked"
     );
+    assert!(scheduler.ipc.empty(), "endpoint leak after process cleanup");
     #[cfg(feature = "guest-test")]
     {
         let test = &scheduler.test;
@@ -130,22 +165,41 @@ pub fn run(mut memory: Memory) {
         assert!(scheduler.ticks > test.faults_complete_at);
         crate::test_pass("user.isolation");
         crate::test_pass("user.cleanup");
+        assert_eq!(scheduler.ipc.sent, abi::QUEUE_DEPTH as u64 + 3);
+        crate::test_pass("ipc.exchange");
+        assert!(scheduler.ipc.rejected >= 6);
+        crate::test_pass("ipc.capabilities");
+        assert!(scheduler.ipc.blocked > 0 && scheduler.ipc.blocked == scheduler.ipc.woken);
+        crate::log!(
+            "IPC sent={} blocked={} woken={} rejected={}",
+            scheduler.ipc.sent,
+            scheduler.ipc.blocked,
+            scheduler.ipc.woken,
+            scheduler.ipc.rejected
+        );
+        crate::test_pass("ipc.blocking");
     }
 }
 
 impl Scheduler {
-    fn spawn(&mut self, name: &'static str, role: Role, argument: u64) -> usize {
+    fn spawn(&mut self, name: &'static str, role: Role, argument: u64) -> Result<usize, i64> {
         let slot = self
             .processes
             .iter()
             .position(Option::is_none)
-            .expect("process table full");
+            .ok_or(error::NO_MEMORY)?;
+        if self.next_pid > i64::MAX as u64 {
+            return Err(error::NO_MEMORY);
+        }
         let (space, rip) = self
             .memory
             .load_image(boot::program(name))
-            .expect("cannot load user ELF");
+            .map_err(|failure| {
+                crate::log!("PROC load failed program={name} reason={failure:?}");
+                error::NO_MEMORY
+            })?;
         let pid = self.next_pid;
-        self.next_pid = pid.checked_add(1).expect("PID exhausted");
+        self.next_pid += 1;
         let regs = Context::user(rip, abi::STACK_TOP - 8, argument);
         crate::log!("PROC start pid={} program={} entry={:#x}", pid, name, rip);
         self.processes[slot] = Some(Process {
@@ -155,15 +209,178 @@ impl Scheduler {
             regs,
             space,
             ticks: 0,
+            caps: Table::new(),
+            waiting: None,
         });
-        slot
+        Ok(slot)
+    }
+
+    fn grant(&mut self, slot: usize, capability: Capability) -> Result<u64, i64> {
+        let entry = self.processes[slot].as_mut().unwrap().caps.free_slot()?;
+        if self.next_handle > i64::MAX as u64 {
+            return Err(error::NO_MEMORY);
+        }
+        let handle = self.next_handle;
+        self.next_handle += 1;
+        *entry = Some((handle, capability));
+        Ok(handle)
+    }
+
+    fn delegated(&mut self, slot: usize, capability: Capability) -> Result<u64, i64> {
+        let handle = self.grant(slot, capability)?;
+        if let Object::Endpoint(endpoint) = capability.object {
+            self.ipc.retain(endpoint);
+        }
+        Ok(handle)
+    }
+
+    fn get(&self, slot: usize, handle: u64) -> Result<Capability, i64> {
+        self.processes[slot].as_ref().unwrap().caps.get(handle)
+    }
+
+    fn create_endpoint(&mut self, slot: usize) -> Result<i64, i64> {
+        let pid = self.processes[slot].as_ref().unwrap().pid;
+        let endpoint = self.ipc.create(pid)?;
+        let capability = Capability {
+            object: Object::Endpoint(endpoint),
+            rights: rights::SEND | rights::RECEIVE | rights::DELEGATE,
+        };
+        match self.grant(slot, capability) {
+            Ok(handle) => Ok(handle as i64),
+            Err(error) => {
+                self.ipc.release(endpoint);
+                Err(error)
+            }
+        }
+    }
+
+    fn release_cap(&mut self, capability: Capability) {
+        if let Object::Endpoint(endpoint) = capability.object {
+            self.ipc.release(endpoint);
+        }
+    }
+
+    fn close(&mut self, slot: usize, handle: u64) -> Result<i64, i64> {
+        let capability = self.processes[slot].as_mut().unwrap().caps.remove(handle)?;
+        self.release_cap(capability);
+        Ok(0)
+    }
+
+    fn child(&mut self, slot: usize, handle: u64, pointer: u64, count: u64) -> Result<i64, i64> {
+        let cap = self.get(slot, handle)?;
+        let program = cap.program()?;
+        cap.with_right(rights::SPAWN)?;
+        if count > abi::MAX_GRANTS as u64 {
+            return Err(error::INVALID);
+        }
+        let length = count as usize * 16;
+        let mut bytes = [0u8; abi::MAX_GRANTS * 16];
+        let parent = self.processes[slot].as_ref().unwrap();
+        self.memory
+            .copy_from_user(&parent.space, pointer, &mut bytes[..length])
+            .map_err(|_| error::FAULT)?;
+        let mut grants = [None; abi::MAX_GRANTS];
+        for (index, grant) in bytes[..length].chunks_exact(16).enumerate() {
+            let handle = u64::from_le_bytes(grant[..8].try_into().unwrap());
+            let rights = u64::from_le_bytes(grant[8..].try_into().unwrap());
+            grants[index] = Some(self.get(slot, handle)?.attenuate(rights)?);
+        }
+        if self.next_handle > i64::MAX as u64 + 1 - count {
+            return Err(error::NO_MEMORY);
+        }
+        let child = self.spawn(program.name(), Role::Program, 0)?;
+        let mut args = [0; abi::MAX_GRANTS];
+        for (index, cap) in grants.into_iter().flatten().enumerate() {
+            args[index] = self.delegated(child, cap).expect("preflighted child cap");
+        }
+        let process = self.processes[child].as_mut().unwrap();
+        [
+            process.regs.rdi,
+            process.regs.rsi,
+            process.regs.rdx,
+            process.regs.rcx,
+        ] = args;
+        Ok(process.pid as i64)
+    }
+
+    fn send(&mut self, slot: usize, handle: u64, tag: u64, value: u64) -> Result<i64, i64> {
+        let cap = self.get(slot, handle)?;
+        let endpoint = cap.endpoint()?;
+        cap.with_right(rights::SEND)?;
+        let sender = self.processes[slot].as_ref().unwrap().pid;
+        self.ipc.push(endpoint, Message { sender, tag, value })?;
+        self.wake(endpoint);
+        Ok(0)
+    }
+
+    fn receive(&mut self, slot: usize, frame: &Context) -> Result<Option<i64>, i64> {
+        let cap = self.get(slot, frame.rdi)?;
+        let endpoint = cap.endpoint()?;
+        cap.with_right(rights::RECEIVE)?;
+        if frame.rdx > 1 {
+            return Err(error::INVALID);
+        }
+        let pointer = frame.rsi;
+        let process = self.processes[slot].as_mut().unwrap();
+        self.memory
+            .check_user_write(&process.space, pointer, abi::MESSAGE_BYTES)
+            .map_err(|_| error::FAULT)?;
+        match self.ipc.front(endpoint) {
+            Ok(message) => {
+                self.memory
+                    .copy_to_user(&process.space, pointer, &message.bytes())
+                    .map_err(|_| error::FAULT)?;
+                self.ipc.pop(endpoint);
+                Ok(Some(0))
+            }
+            Err(error::AGAIN) if frame.rdx == 1 => {
+                self.ipc.blocked += 1;
+                process.regs = *frame;
+                process.waiting = Some(Pending { endpoint, pointer });
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn wake(&mut self, endpoint: usize) {
+        for process in self.processes.iter_mut().flatten() {
+            let Some(waiting) = process
+                .waiting
+                .filter(|waiting| waiting.endpoint == endpoint)
+            else {
+                continue;
+            };
+            let result = match self.ipc.front(endpoint) {
+                Ok(message) => {
+                    let copied =
+                        self.memory
+                            .copy_to_user(&process.space, waiting.pointer, &message.bytes());
+                    if copied.is_ok() {
+                        self.ipc.pop(endpoint);
+                        0
+                    } else {
+                        error::FAULT
+                    }
+                }
+                Err(error::AGAIN) => break,
+                Err(error) => error,
+            };
+            process.waiting = None;
+            process.regs.rax = result as u64;
+            self.ipc.woken += 1;
+        }
     }
 
     fn select(&mut self, after: Option<usize>) -> *mut Context {
         let first = after.map_or(0, |slot| (slot + 1) % SLOTS);
         self.current = (0..SLOTS)
             .map(|offset| (first + offset) % SLOTS)
-            .find(|&slot| self.processes[slot].is_some());
+            .find(|&slot| {
+                self.processes[slot]
+                    .as_ref()
+                    .is_some_and(|p| p.waiting.is_none())
+            });
         if let Some(slot) = self.current {
             let process = self.processes[slot].as_mut().unwrap();
             // SAFETY: the index selects a disjoint permanently mapped kernel stack.
@@ -177,13 +394,27 @@ impl Scheduler {
             &mut process.regs
         } else {
             self.memory.activate(None);
-            &mut self.idle
+            if self.processes.iter().any(Option::is_some) {
+                &mut self.idle
+            } else {
+                &mut self.bootstrap
+            }
         }
     }
 
     fn cleanup(&mut self, slot: usize) -> Process {
         self.memory.activate(None);
         self.processes[slot].take().expect("current process exists")
+    }
+
+    fn dispose(&mut self, process: Process) {
+        for endpoint in self.ipc.close_owned(process.pid).into_iter().flatten() {
+            self.wake(endpoint);
+        }
+        for cap in process.caps.drain() {
+            self.release_cap(cap);
+        }
+        self.memory.destroy_space(process.space);
     }
 
     fn timer(&mut self, frame: &mut Context) -> *mut Context {
@@ -205,12 +436,17 @@ impl Scheduler {
             if self.test.faults == 0b111
                 && self.ticks >= self.test.faults_complete_at + 4
                 && self.init_exit == Some(0)
+                && self
+                    .processes
+                    .iter()
+                    .flatten()
+                    .all(|p| matches!(p.role, Role::Worker(_)))
                 && self.test.progress.iter().all(|&count| count >= 2)
             {
                 self.memory.activate(None);
-                for entry in &mut self.processes {
-                    if let Some(process) = entry.take() {
-                        self.memory.destroy_space(process.space);
+                for index in 0..SLOTS {
+                    if let Some(process) = self.processes[index].take() {
+                        self.dispose(process);
                     }
                 }
             }
@@ -244,7 +480,7 @@ impl Scheduler {
                 }
                 #[cfg(feature = "guest-test")]
                 assert!(
-                    matches!(process.role, Role::Init) && frame.rdi == 0,
+                    matches!(process.role, Role::Init | Role::Program) && frame.rdi == 0,
                     "unexpected test process exit"
                 );
                 crate::log!(
@@ -253,12 +489,51 @@ impl Scheduler {
                     frame.rdi,
                     process.ticks
                 );
-                self.memory.destroy_space(process.space);
+                self.dispose(process);
                 return self.select(Some(slot));
             }
+            call::ENDPOINT => {
+                let result = self.create_endpoint(slot);
+                self.result(result)
+            }
+            call::SEND => {
+                let result = self.send(slot, frame.rdi, frame.rsi, frame.rdx);
+                self.result(result)
+            }
+            call::CAP_CLOSE => {
+                let result = self.close(slot, frame.rdi);
+                self.result(result)
+            }
+            call::CAP_DUP => {
+                let result = self
+                    .get(slot, frame.rdi)
+                    .and_then(|cap| cap.attenuate(frame.rsi))
+                    .and_then(|cap| self.delegated(slot, cap))
+                    .map(|handle| handle as i64);
+                self.result(result)
+            }
+            call::SPAWN => {
+                let result = self.child(slot, frame.rdi, frame.rsi, frame.rdx);
+                self.result(result)
+            }
+            call::RECEIVE => match self.receive(slot, frame) {
+                Ok(Some(value)) => value as u64,
+                Ok(None) => return self.select(Some(slot)),
+                Err(error) => self.result(Err(error)),
+            },
             _ => error::NO_SYSCALL as u64,
         };
         frame
+    }
+
+    fn result(&mut self, result: Result<i64, i64>) -> u64 {
+        if matches!(
+            result,
+            Err(error::DENIED | error::WRONG_TYPE | error::INVALID_HANDLE)
+        ) {
+            self.ipc.rejected += 1;
+        }
+        result.unwrap_or_else(|error| error) as u64
     }
 
     fn fault(&mut self, frame: &Context, slot: usize) -> *mut Context {
@@ -296,7 +571,7 @@ impl Scheduler {
                 self.test.faults_complete_at = self.ticks;
             }
         }
-        self.memory.destroy_space(process.space);
+        self.dispose(process);
         self.select(Some(slot))
     }
 }
@@ -309,7 +584,7 @@ pub fn interrupt(frame: &mut Context) -> *mut Context {
         .expect("scheduler initialized");
     if frame.vector == u64::from(START_VECTOR) {
         assert!(scheduler.current.is_none() && !frame.is_user());
-        scheduler.idle = *frame;
+        scheduler.bootstrap = *frame;
         return scheduler.select(None);
     }
     if frame.vector == u64::from(timer::VECTOR) {
@@ -352,4 +627,8 @@ fn debug_write(memory: &Memory, process: &Process, pointer: u64, length: u64) ->
         core::str::from_utf8(buffer).unwrap()
     );
     length as i64
+}
+
+extern "C" fn idle_task() -> ! {
+    arch::idle()
 }

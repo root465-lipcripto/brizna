@@ -38,3 +38,58 @@ pub fn exit(status: u64) -> ! {
     // SAFETY: if the kernel violated the non-returning ABI, terminate through a real invalid opcode.
     unsafe { core::arch::asm!("ud2", options(noreturn)) }
 }
+
+#[cfg(target_os = "none")]
+pub fn endpoint() -> Result<u64, i64> {
+    handle_result(syscall(call::ENDPOINT, 0, 0, 0))
+}
+
+#[cfg(target_os = "none")]
+pub fn send(endpoint: u64, tag: u64, value: u64) -> Result<(), i64> {
+    handle_result(syscall(call::SEND, endpoint, tag, value)).map(drop)
+}
+
+#[cfg(target_os = "none")]
+pub fn receive(endpoint: u64, block: bool) -> Result<abi::Message, i64> {
+    let mut words = [0u64; 3];
+    let pointer = words.as_mut_ptr() as u64;
+    handle_result(syscall(call::RECEIVE, endpoint, pointer, u64::from(block)))?;
+    Ok(abi::Message {
+        sender: words[0],
+        tag: words[1],
+        value: words[2],
+    })
+}
+
+#[cfg(target_os = "none")]
+pub fn close(handle: u64) -> Result<(), i64> {
+    handle_result(syscall(call::CAP_CLOSE, handle, 0, 0)).map(drop)
+}
+
+#[cfg(target_os = "none")]
+pub fn duplicate(handle: u64, rights: u64) -> Result<u64, i64> {
+    handle_result(syscall(call::CAP_DUP, handle, rights, 0))
+}
+
+#[cfg(target_os = "none")]
+pub fn spawn(program: u64, grants: &[(u64, u64)]) -> Result<u64, i64> {
+    if grants.len() > abi::MAX_GRANTS {
+        return Err(abi::error::INVALID);
+    }
+    let mut words = [0u64; abi::MAX_GRANTS * 2];
+    for (index, &(handle, rights)) in grants.iter().enumerate() {
+        words[index * 2] = handle;
+        words[index * 2 + 1] = rights;
+    }
+    handle_result(syscall(
+        call::SPAWN,
+        program,
+        words.as_ptr() as u64,
+        grants.len() as u64,
+    ))
+}
+
+#[cfg(target_os = "none")]
+fn handle_result(value: i64) -> Result<u64, i64> {
+    u64::try_from(value).map_err(|_| value)
+}

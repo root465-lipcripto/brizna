@@ -22,6 +22,9 @@ const BOOT_TESTS: &[&str] = &[
     "user.syscall",
     "user.isolation",
     "user.cleanup",
+    "ipc.exchange",
+    "ipc.capabilities",
+    "ipc.blocking",
     "boot.ready",
 ];
 
@@ -329,7 +332,7 @@ impl Project {
 }
 
 fn program_names(test: bool) -> impl Iterator<Item = &'static str> {
-    ["init"]
+    ["init", "peer"]
         .into_iter()
         .chain(["worker", "probe"].into_iter().filter(move |_| test))
 }

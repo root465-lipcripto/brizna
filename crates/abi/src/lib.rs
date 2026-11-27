@@ -13,15 +13,58 @@ pub mod call {
     pub const YIELD: u64 = 2;
     pub const CLOCK: u64 = 3;
     pub const WRITE: u64 = 4;
+    pub const ENDPOINT: u64 = 5;
+    pub const SEND: u64 = 6;
+    pub const RECEIVE: u64 = 7;
+    pub const CAP_CLOSE: u64 = 8;
+    pub const CAP_DUP: u64 = 9;
+    pub const SPAWN: u64 = 10;
 }
 
 pub mod error {
+    pub const DENIED: i64 = -1;
+    pub const INVALID_HANDLE: i64 = -9;
+    pub const AGAIN: i64 = -11;
+    pub const NO_MEMORY: i64 = -12;
     pub const FAULT: i64 = -14;
     pub const INVALID: i64 = -22;
+    pub const CLOSED: i64 = -32;
     pub const NO_SYSCALL: i64 = -38;
+    pub const WRONG_TYPE: i64 = -88;
 }
 
 pub mod fixture {
     pub const PRIVATE_PAGE: u64 = 0x6000_0000;
     pub const KERNEL_TEXT: u64 = 0xffff_ffff_8000_1000;
+}
+
+pub const QUEUE_DEPTH: usize = 4;
+pub const MAX_GRANTS: usize = 4;
+pub const MESSAGE_BYTES: usize = 24;
+
+pub mod rights {
+    pub const SEND: u64 = 1;
+    pub const RECEIVE: u64 = 2;
+    pub const DELEGATE: u64 = 4;
+    pub const SPAWN: u64 = 8;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Message {
+    pub sender: u64,
+    pub tag: u64,
+    pub value: u64,
+}
+
+impl Message {
+    pub fn bytes(self) -> [u8; MESSAGE_BYTES] {
+        let mut bytes = [0; MESSAGE_BYTES];
+        for (word, target) in [self.sender, self.tag, self.value]
+            .into_iter()
+            .zip(bytes.chunks_exact_mut(8))
+        {
+            target.copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
 }

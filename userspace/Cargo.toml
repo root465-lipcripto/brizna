@@ -27,3 +27,9 @@ name = "probe"
 path = "src/bin/probe.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "peer"
+path = "src/bin/peer.rs"
+test = false
+bench = false

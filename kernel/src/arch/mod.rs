@@ -253,6 +253,17 @@ impl Context {
         }
     }
 
+    pub fn kernel(rip: u64, rsp: u64) -> Self {
+        Self {
+            rip,
+            rsp,
+            cs: u64::from(KERNEL_CODE),
+            ss: u64::from(KERNEL_DATA),
+            rflags: 0x202,
+            ..Self::empty()
+        }
+    }
+
     pub fn user(rip: u64, rsp: u64, argument: u64) -> Self {
         Self {
             rip,

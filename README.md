@@ -15,8 +15,9 @@ memory map, initializes COM1 and installs its own GDT, IDT and TSS. The
 guest test build exercises a real CPU breakpoint exception. Brizna owns
 physical frames, a mapped kernel heap and private lower-half page tables.
 A timer preempts separate static ELF processes in Ring 3. User code can
-enter the kernel through a versioned interrupt ABI. IPC, capabilities and
-service recovery are later milestones.
+enter the kernel through a versioned interrupt ABI. Independent programs
+exchange messages through bounded, capability-checked IPC. Service recovery
+is a later milestone.
 
 ```mermaid
 flowchart LR
@@ -53,6 +54,7 @@ Use Ctrl+C to stop an interactive QEMU run. The
 - [Boot sequence](docs/boot.md)
 - [Memory ownership and paging](docs/memory.md)
 - [Scheduler](docs/scheduler.md), [process model](docs/process-model.md) and [syscall ABI](docs/syscall-abi.md)
+- [Capability model](docs/capabilities.md) and [IPC](docs/ipc.md)
 - [Architecture sources](docs/research.md)
 - [Kernel invariants](docs/safety-invariants.md)
 - [Roadmap](ROADMAP.md) and [changelog](CHANGELOG.md)

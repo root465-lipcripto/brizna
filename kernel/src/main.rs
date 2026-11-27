@@ -3,6 +3,8 @@
 
 mod arch;
 mod boot;
+mod capability;
+mod ipc;
 mod memory;
 mod scheduler;
 mod serial;

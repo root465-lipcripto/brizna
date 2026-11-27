@@ -412,6 +412,42 @@ impl Memory {
         )
     }
 
+    pub fn check_user_write(
+        &self,
+        space: &AddressSpace,
+        address: u64,
+        length: usize,
+    ) -> Result<(), Error> {
+        self.copy_user(space, address, length, Access::Write, |_, _, _| {})
+    }
+
+    pub fn copy_to_user(
+        &self,
+        space: &AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        // With one CPU and immutable user mappings during dispatch the complete
+        // check prevents a partially written message on a bad second page.
+        self.check_user_write(space, address, bytes.len())?;
+        self.copy_user(
+            space,
+            address,
+            bytes.len(),
+            Access::Write,
+            |physical, offset, len| {
+                // SAFETY: this owned user frame and kernel source are distinct.
+                unsafe {
+                    copy_nonoverlapping(
+                        bytes.as_ptr().add(offset),
+                        self.table(physical).cast(),
+                        len,
+                    )
+                };
+            },
+        )
+    }
+
     fn copy_user(
         &self,
         space: &AddressSpace,
