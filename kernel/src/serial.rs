@@ -28,6 +28,28 @@ fn write_byte(byte: u8) {
     }
 }
 
+pub fn read_byte() -> Option<u8> {
+    let status = in8(COM1 + 5);
+    if status & 1 == 0 {
+        return None;
+    }
+    let byte = in8(COM1);
+    (status & 0x1e == 0).then_some(byte)
+}
+
+pub fn console(bytes: &[u8]) {
+    for &byte in bytes {
+        match byte {
+            b'\n' => {
+                write_byte(b'\r');
+                write_byte(b'\n');
+            }
+            8 | b'\r' | b'\t' | 0x20..=0x7e => write_byte(byte),
+            _ => write_byte(b'?'),
+        }
+    }
+}
+
 struct Serial(usize);
 
 impl Write for Serial {

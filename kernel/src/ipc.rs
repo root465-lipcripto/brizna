@@ -1,6 +1,6 @@
 use brizna_abi::{Message, QUEUE_DEPTH, error};
 
-const LIMIT: usize = 8;
+const LIMIT: usize = 32;
 
 struct Endpoint {
     owner: u64,
@@ -20,6 +20,8 @@ pub struct Ipc {
     pub sent: u64,
     pub rejected: u64,
     pub notified: u64,
+    pub timed_out: u64,
+    pub cancelled: u64,
 }
 
 impl Ipc {
@@ -31,6 +33,8 @@ impl Ipc {
             sent: 0,
             rejected: 0,
             notified: 0,
+            timed_out: 0,
+            cancelled: 0,
         }
     }
 

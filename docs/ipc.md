@@ -1,7 +1,7 @@
 # IPC
 
 Brizna uses bounded asynchronous endpoints with four FIFO entries each
-and eight endpoint slots per guest. Each record contains three
+and thirty-two endpoint slots per guest. Each record contains three
 little-endian 64-bit words: kernel-stamped sender PID, tag, and value.
 The sender supplies only the latter two words.
 
@@ -22,3 +22,13 @@ Lifecycle endpoints reserve queue capacity for monitored children.
 User processes cannot send into those queues. When the receiver still
 exists, a reservation ensures one shutdown notification can be
 delivered even if earlier notifications have not been consumed.
+
+
+A timed receive accepts an absolute APIC tick. A queued message is
+delivered immediately. Otherwise the timer removes the pending wait when
+the deadline expires and returns an error. The timer can wake a process
+from idle. Cancellation selects one waiting PID and requires Cancel on
+the same endpoint. It returns −125 to that receiver. Whichever delivery,
+closure, deadline or cancellation completes the wait first removes it
+from the pending set. Neither a timeout nor cancellation consumes a
+queued message.

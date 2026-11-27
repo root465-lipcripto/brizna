@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.2 (development)
+
+- Boot a Ring 3 serial shell with capability-gated COM1 and ATA access.
+- Register named services from a boot-granted catalog and restart them independently.
+- Support IPC receive deadlines and endpoint-authorized cancellation.
+- Map supervisor-only, non-executable stacks with guard pages at both ends.
+- Persist small records across QEMU boots and recover the older valid copy after corruption.
+
 ## 0.0.1 (development)
 
 - Added the freestanding Rust kernel, Limine UEFI image and COM1 diagnostics.

@@ -2,6 +2,7 @@
 #![no_main]
 
 mod arch;
+mod ata;
 mod boot;
 mod capability;
 mod ipc;

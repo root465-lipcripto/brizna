@@ -8,7 +8,7 @@ use crate::{
         timer::{self, Timer},
     },
     boot,
-    capability::{Capability, Object, Program, Table},
+    capability::{Capability, Device, Object, Program, Table},
     ipc::Ipc,
     memory::{AddressSpace, Memory},
     trace::{Event, Trace},
@@ -18,15 +18,10 @@ use brizna_abi::fixture;
 use brizna_abi::{self as abi, Message, call, error, lifecycle, rights};
 
 pub const START_VECTOR: u8 = 0x81;
-const SLOTS: usize = 8;
-const STACK_SIZE: usize = 32 * 1024;
+const SLOTS: usize = 16;
 #[cfg(feature = "guest-test")]
 const ALL_FAULTS: u8 = 0b1_1111;
 
-#[repr(align(16))]
-struct Stack([u8; STACK_SIZE]);
-static mut KERNEL_STACKS: [Stack; SLOTS] = [const { Stack([0; STACK_SIZE]) }; SLOTS];
-static mut IDLE_STACK: Stack = Stack([0; STACK_SIZE]);
 static mut SCHEDULER: Option<Scheduler> = None;
 
 #[derive(Clone, Copy)]
@@ -43,6 +38,7 @@ enum Role {
 struct Pending {
     endpoint: usize,
     pointer: u64,
+    deadline: Option<u64>,
 }
 
 struct Process {
@@ -61,6 +57,10 @@ struct Scheduler {
     memory: Memory,
     timer: Timer,
     idle: Context,
+    stack_tops: [u64; SLOTS],
+    boot_handles: [u64; abi::bootstrap::COUNT],
+    disk: Option<crate::ata::Disk>,
+    console_ready: bool,
     bootstrap: Context,
     ipc: Ipc,
     trace: Trace,
@@ -88,15 +88,22 @@ struct Test {
 
 pub fn run(mut memory: Memory) {
     let timer = Timer::init(&mut memory);
+    let stack_tops = core::array::from_fn(|slot| memory.init_stack(slot));
+    let idle_top = memory.init_stack(SLOTS);
+    crate::log!("MEMORY guarded supervisor stacks={}", SLOTS + 1);
+    crate::test_pass("memory.kernel_guards");
     let baseline = memory.stats();
     let mut scheduler = Scheduler {
         memory,
         timer,
         // The idle task stays available while all live processes are blocked.
-        idle: Context::kernel(
-            idle_task as *const () as u64,
-            addr_of_mut!(IDLE_STACK) as u64 + STACK_SIZE as u64 - 8,
-        ),
+        idle: Context::kernel(idle_task as *const () as u64, idle_top - 8),
+        stack_tops,
+        boot_handles: [0; abi::bootstrap::COUNT],
+        disk: (!cfg!(feature = "guest-test"))
+            .then(crate::ata::Disk::probe)
+            .flatten(),
+        console_ready: false,
         bootstrap: Context::empty(),
         ipc: Ipc::new(),
         trace: Trace::new(),
@@ -140,6 +147,39 @@ pub fn run(mut memory: Memory) {
         context.r8,
         context.r9,
     ] = grants;
+    if !cfg!(feature = "guest-test") {
+        let capabilities = [
+            Capability {
+                object: Object::Program(Program::Registry),
+                rights: rights::SPAWN,
+            },
+            Capability {
+                object: Object::Program(Program::Shell),
+                rights: rights::SPAWN,
+            },
+            Capability {
+                object: Object::Program(Program::Counter),
+                rights: rights::SPAWN | rights::DELEGATE,
+            },
+            Capability {
+                object: Object::Device(Device::Console),
+                rights: rights::READ | rights::WRITE | rights::DELEGATE,
+            },
+            Capability {
+                object: Object::Device(Device::Disk),
+                rights: rights::READ | rights::WRITE | rights::DELEGATE,
+            },
+        ];
+        scheduler.boot_handles = capabilities.map(|cap| scheduler.grant(init, cap).unwrap());
+        crate::log!(
+            "DEVICE ata={}",
+            if scheduler.disk.is_some() {
+                "ready"
+            } else {
+                "absent"
+            }
+        );
+    }
     #[cfg(feature = "guest-test")]
     {
         let first = scheduler.spawn("worker", Role::Worker(0), 0).unwrap();
@@ -207,6 +247,10 @@ pub fn run(mut memory: Memory) {
             scheduler.ipc.rejected
         );
         crate::test_pass("ipc.blocking");
+        assert!(scheduler.ipc.timed_out > 0);
+        crate::test_pass("ipc.deadline");
+        assert_eq!(scheduler.ipc.cancelled, 1);
+        crate::test_pass("ipc.cancel");
         crate::test_pass("user.ramfs");
         assert_eq!(test.service_faults, 2);
         assert_eq!(scheduler.ipc.notified, 2);
@@ -279,8 +323,8 @@ impl Scheduler {
     fn create_endpoint(&mut self, slot: usize, kind: u64) -> Result<i64, i64> {
         let pid = self.processes[slot].as_ref().unwrap().pid;
         let rights = match kind {
-            0 => rights::SEND | rights::RECEIVE | rights::DELEGATE,
-            1 => rights::MONITOR | rights::RECEIVE | rights::DELEGATE,
+            0 => rights::SEND | rights::RECEIVE | rights::DELEGATE | rights::CANCEL,
+            1 => rights::MONITOR | rights::RECEIVE | rights::DELEGATE | rights::CANCEL,
             _ => return Err(error::INVALID),
         };
         let endpoint = self.ipc.create(pid, kind == 1)?;
@@ -382,9 +426,14 @@ impl Scheduler {
         let cap = self.get(slot, frame.rdi)?;
         let endpoint = cap.endpoint()?;
         cap.with_right(rights::RECEIVE)?;
-        if frame.rdx > 1 {
-            return Err(error::INVALID);
-        }
+        let (block, deadline) = if frame.rax == call::RECEIVE_UNTIL {
+            (true, Some(frame.rdx))
+        } else {
+            if frame.rdx > 1 {
+                return Err(error::INVALID);
+            }
+            (frame.rdx == 1, None)
+        };
         let pointer = frame.rsi;
         let process = self.processes[slot].as_mut().unwrap();
         self.memory
@@ -400,14 +449,47 @@ impl Scheduler {
                     .push(self.ticks, Event::Receive, process.pid, message.tag);
                 Ok(Some(0))
             }
-            Err(error::AGAIN) if frame.rdx == 1 => {
+            Err(error::AGAIN) if block => {
+                if deadline.is_some_and(|deadline| self.ticks >= deadline) {
+                    return Err(error::TIMED_OUT);
+                }
                 self.ipc.blocked += 1;
                 process.regs = *frame;
-                process.waiting = Some(Pending { endpoint, pointer });
+                process.waiting = Some(Pending {
+                    endpoint,
+                    pointer,
+                    deadline,
+                });
                 Ok(None)
             }
             Err(error) => Err(error),
         }
+    }
+
+    fn complete_wait(process: &mut Process, result: i64) {
+        process.waiting = None;
+        process.regs.rax = result as u64;
+    }
+
+    fn cancel_receive(&mut self, slot: usize, handle: u64, pid: u64) -> Result<i64, i64> {
+        let cap = self.get(slot, handle)?;
+        let endpoint = cap.endpoint()?;
+        cap.with_right(rights::CANCEL)?;
+        let target = self
+            .processes
+            .iter_mut()
+            .flatten()
+            .find(|process| {
+                process.pid == pid
+                    && process
+                        .waiting
+                        .is_some_and(|wait| wait.endpoint == endpoint)
+            })
+            .ok_or(error::AGAIN)?;
+        Self::complete_wait(target, error::CANCELLED);
+        self.ipc.woken += 1;
+        self.ipc.cancelled += 1;
+        Ok(0)
     }
 
     fn wake(&mut self, endpoint: usize) {
@@ -433,8 +515,7 @@ impl Scheduler {
                 Err(error::AGAIN) => break,
                 Err(error) => error,
             };
-            process.waiting = None;
-            process.regs.rax = result as u64;
+            Self::complete_wait(process, result);
             self.ipc.woken += 1;
             self.trace
                 .push(self.ticks, Event::Wake, process.pid, result as u64);
@@ -452,13 +533,7 @@ impl Scheduler {
             });
         if let Some(slot) = self.current {
             let process = self.processes[slot].as_mut().unwrap();
-            // SAFETY: the index selects a disjoint permanently mapped kernel stack.
-            let top = unsafe {
-                addr_of_mut!((*addr_of_mut!(KERNEL_STACKS))[slot].0)
-                    .cast::<u8>()
-                    .add(STACK_SIZE)
-            };
-            arch::kernel_stack(top as u64);
+            arch::kernel_stack(self.stack_tops[slot]);
             if Some(slot) != after {
                 self.trace.push(self.ticks, Event::Switch, process.pid, 0);
             }
@@ -502,8 +577,21 @@ impl Scheduler {
     fn timer(&mut self, frame: &mut Context) -> *mut Context {
         self.timer.acknowledge();
         self.ticks += 1;
+        let mut expired = false;
+        for process in self.processes.iter_mut().flatten() {
+            if process
+                .waiting
+                .and_then(|wait| wait.deadline)
+                .is_some_and(|deadline| self.ticks >= deadline)
+            {
+                Self::complete_wait(process, error::TIMED_OUT);
+                self.ipc.woken += 1;
+                self.ipc.timed_out += 1;
+                expired = true;
+            }
+        }
         let Some(slot) = self.current else {
-            return frame;
+            return if expired { self.select(None) } else { frame };
         };
         assert!(frame.is_user(), "timer interrupted the kernel");
         let process = self.processes[slot].as_mut().unwrap();
@@ -537,6 +625,70 @@ impl Scheduler {
             }
         }
         self.select(Some(slot))
+    }
+
+    fn device_call(&mut self, slot: usize, frame: &Context) -> Result<i64, i64> {
+        let cap = self.get(slot, frame.rdi)?;
+        let process = self.processes[slot].as_ref().unwrap();
+        let mut buffer = [0; abi::storage::SECTOR_BYTES];
+        match frame.rax {
+            call::CONSOLE_READ => {
+                cap.device(Device::Console, rights::READ)?;
+                crate::serial::read_byte()
+                    .map(i64::from)
+                    .ok_or(error::AGAIN)
+            }
+            call::CONSOLE_WRITE => {
+                cap.device(Device::Console, rights::WRITE)?;
+                if frame.rdx > abi::TEXT_LIMIT as u64 {
+                    return Err(error::INVALID);
+                }
+                let output = &mut buffer[..frame.rdx as usize];
+                self.memory
+                    .copy_from_user(&process.space, frame.rsi, output)
+                    .map_err(|_| error::FAULT)?;
+                crate::serial::console(output);
+                Ok(frame.rdx as i64)
+            }
+            call::CONSOLE_READY => {
+                cap.device(Device::Console, rights::READ | rights::WRITE)?;
+                if self.console_ready {
+                    return Err(error::INVALID);
+                }
+                self.console_ready = true;
+                crate::log!("PROC console pid={} cpl={}", process.pid, frame.cs & 3);
+                self.trace.export();
+                crate::log!("BOOT ready");
+                Ok(0)
+            }
+            call::BLOCK_READ | call::BLOCK_WRITE => {
+                let read = frame.rax == call::BLOCK_READ;
+                cap.device(
+                    Device::Disk,
+                    if read { rights::READ } else { rights::WRITE },
+                )?;
+                if frame.rsi >= abi::storage::SECTORS {
+                    return Err(error::INVALID);
+                }
+                let disk = self.disk.as_ref().ok_or(error::NO_DEVICE)?;
+                if read {
+                    self.memory
+                        .check_user_write(&process.space, frame.rdx, buffer.len())
+                        .map_err(|_| error::FAULT)?;
+                    disk.read(frame.rsi, &mut buffer).map_err(|_| error::IO)?;
+                    self.memory
+                        .copy_to_user(&process.space, frame.rdx, &buffer)
+                        .map_err(|_| error::FAULT)?;
+                } else {
+                    self.memory
+                        .copy_from_user(&process.space, frame.rdx, &mut buffer)
+                        .map_err(|_| error::FAULT)?;
+                    disk.write(frame.rsi, &buffer).map_err(|_| error::IO)?;
+                }
+                Ok(0)
+            }
+            _ => unreachable!(),
+        }
     }
 
     fn syscall(&mut self, frame: &mut Context, slot: usize) -> *mut Context {
@@ -604,7 +756,27 @@ impl Scheduler {
                 let result = self.child(slot, frame.rdi, frame.rsi, frame.rdx);
                 self.result(result)
             }
-            call::RECEIVE => match self.receive(slot, frame) {
+            call::CANCEL_RECEIVE => {
+                let result = self.cancel_receive(slot, frame.rdi, frame.rsi);
+                self.result(result)
+            }
+            call::BOOT_HANDLE => {
+                if matches!(process.role, Role::Init) && frame.rdi < self.boot_handles.len() as u64
+                {
+                    self.boot_handles[frame.rdi as usize]
+                } else {
+                    error::DENIED as u64
+                }
+            }
+            call::CONSOLE_READ
+            | call::CONSOLE_WRITE
+            | call::CONSOLE_READY
+            | call::BLOCK_READ
+            | call::BLOCK_WRITE => {
+                let result = self.device_call(slot, frame);
+                self.result(result)
+            }
+            call::RECEIVE | call::RECEIVE_UNTIL => match self.receive(slot, frame) {
                 Ok(Some(value)) => value as u64,
                 Ok(None) => return self.select(Some(slot)),
                 Err(error) => self.result(Err(error)),

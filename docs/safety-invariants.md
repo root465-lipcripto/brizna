@@ -39,3 +39,10 @@
   address space. IRQ dispatch holds no lock while switching contexts.
 - Trace export contains PIDs, event tags and bounded metadata. No raw
   virtual addresses or user message payloads are included in trace records.
+
+- Kernel-entry and idle stacks share supervisor-only mappings across all
+  CR3 roots. Their two guard pages remain unmapped. The per-process
+  stack selection updates TSS RSP0 before any Ring 3 return.
+- ATA PIO touches one device on the QEMU primary channel. Syscall
+  dispatch checks the whole user buffer and the bounded sector-range
+  before port I/O. All command and status paths use finite polling.

@@ -19,10 +19,20 @@ pub mod call {
     pub const CAP_CLOSE: u64 = 8;
     pub const CAP_DUP: u64 = 9;
     pub const SPAWN: u64 = 10;
+    pub const RECEIVE_UNTIL: u64 = 11;
+    pub const CANCEL_RECEIVE: u64 = 12;
+    pub const BOOT_HANDLE: u64 = 13;
+    pub const CONSOLE_READ: u64 = 14;
+    pub const CONSOLE_WRITE: u64 = 15;
+    pub const CONSOLE_READY: u64 = 16;
+    pub const BLOCK_READ: u64 = 17;
+    pub const BLOCK_WRITE: u64 = 18;
 }
 
 pub mod error {
     pub const DENIED: i64 = -1;
+    pub const IO: i64 = -5;
+    pub const NO_DEVICE: i64 = -19;
     pub const INVALID_HANDLE: i64 = -9;
     pub const AGAIN: i64 = -11;
     pub const NO_MEMORY: i64 = -12;
@@ -31,6 +41,8 @@ pub mod error {
     pub const CLOSED: i64 = -32;
     pub const NO_SYSCALL: i64 = -38;
     pub const WRONG_TYPE: i64 = -88;
+    pub const TIMED_OUT: i64 = -110;
+    pub const CANCELLED: i64 = -125;
 }
 
 pub mod fixture {
@@ -48,6 +60,9 @@ pub mod rights {
     pub const DELEGATE: u64 = 4;
     pub const SPAWN: u64 = 8;
     pub const MONITOR: u64 = 16;
+    pub const CANCEL: u64 = 32;
+    pub const READ: u64 = 64;
+    pub const WRITE: u64 = 128;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,4 +121,60 @@ pub mod service {
     pub const STOP: u64 = 6;
     pub const STOPPED: u64 = 7;
     pub const RECOVERED: u64 = 8;
+}
+
+pub mod bootstrap {
+    pub const REGISTRY: usize = 0;
+    pub const SHELL: usize = 1;
+    pub const COUNTER: usize = 2;
+    pub const CONSOLE: usize = 3;
+    pub const DISK: usize = 4;
+    pub const COUNT: usize = 5;
+}
+
+pub mod storage {
+    pub const SECTOR_BYTES: usize = 512;
+    pub const FILES: usize = 8;
+    pub const SECTORS: u64 = 2 * FILES as u64;
+}
+
+pub mod registry {
+    pub const CAPACITY: u64 = 4;
+    pub const ECHO: u64 = 1;
+    pub const COUNTER: u64 = 2;
+    pub const REGISTER: u64 = 1;
+    pub const LIFE: u64 = 2;
+    pub const LIST: u64 = 3;
+    pub const LOOKUP: u64 = 4;
+    pub const PING: u64 = 5;
+    pub const FAULT: u64 = 6;
+    pub const STOP: u64 = 7;
+    pub const RESTARTS: u64 = 8;
+
+    pub const OK: u64 = 0;
+    pub const MISSING: u64 = 1;
+    pub const EXISTS: u64 = 2;
+    pub const FULL: u64 = 3;
+    pub const INVALID: u64 = 4;
+    pub const OFFLINE: u64 = 5;
+    pub const TIMEOUT: u64 = 6;
+
+    pub fn name_key(name: &str) -> Option<u64> {
+        let mut bytes = [0; 8];
+        if !(1..=bytes.len()).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        {
+            return None;
+        }
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        Some(u64::from_le_bytes(bytes))
+    }
+
+    pub fn key_name(bytes: &[u8; 8]) -> Option<&str> {
+        let used = bytes.iter().position(|&byte| byte == 0).unwrap_or(8);
+        let text = core::str::from_utf8(&bytes[..used]).ok()?;
+        (name_key(text) == Some(u64::from_le_bytes(*bytes))).then_some(text)
+    }
 }

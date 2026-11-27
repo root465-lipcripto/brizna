@@ -49,3 +49,12 @@ test. Run the trace reader with:
 cargo xtask trace target/brizna/guest-test/serial.log
 cargo xtask trace target/brizna/guest-test/serial.log --json
 ```
+
+`cargo xtask session-test` starts fresh QEMU processes using a private
+test disk. The runner sends commands over the actual serial transport.
+It observes process recovery while the client is silent, verifies the
+unchanged counter, reopens a committed file after reboot, corrupts the
+newest record in the fixture, verifies fallback and verifies that deletion
+survives another reboot. Transcripts live under
+`target/brizna/session-test/`. The runner does not use the session disk
+created by `cargo xtask run`.

@@ -18,6 +18,8 @@ const NO_EXEC: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const USER_END: u64 = 0x0000_8000_0000_0000;
 const KERNEL_HEAP: u64 = 0xffff_fe00_0000_0000;
+const STACK_REGION: u64 = KERNEL_HEAP + 0x20_0000;
+const KERNEL_STACK_PAGES: u64 = 8;
 
 static mut FRAME_STATE: Frames = Frames::new();
 
@@ -136,6 +138,42 @@ impl Memory {
             false,
         )?;
         Ok(address as usize)
+    }
+
+    pub fn init_stack(&mut self, slot: usize) -> u64 {
+        let guard = STACK_REGION + slot as u64 * (KERNEL_STACK_PAGES + 2) * PAGE;
+        let bottom = guard + PAGE;
+        let top = bottom + KERNEL_STACK_PAGES * PAGE;
+        for address in (bottom..top).step_by(PAGE as usize) {
+            let frame = self.zero_page().expect("kernel stack frame");
+            self.insert(
+                self.kernel_root,
+                address,
+                frame | Access::Write.flags(),
+                false,
+            )
+            .expect("kernel stack mapping");
+        }
+        assert_eq!(self.kernel_stack_leaf(guard) & PRESENT, 0);
+        assert_eq!(self.kernel_stack_leaf(top) & PRESENT, 0);
+        for address in (bottom..top).step_by(PAGE as usize) {
+            assert_eq!(
+                self.kernel_stack_leaf(address) & (PRESENT | USER | WRITE | NO_EXEC),
+                PRESENT | WRITE | NO_EXEC,
+            );
+        }
+        top
+    }
+
+    fn kernel_stack_leaf(&self, address: u64) -> u64 {
+        let slots = indices(address);
+        let mut current = self.kernel_root;
+        for slot in &slots[..3] {
+            let entry = self.load(current, *slot);
+            assert_eq!(entry & (PRESENT | USER | HUGE), PRESENT);
+            current = entry & ADDRESS;
+        }
+        self.load(current, slots[3])
     }
 
     fn table(&self, physical: u64) -> *mut u64 {

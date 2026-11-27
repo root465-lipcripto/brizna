@@ -30,6 +30,7 @@ jobs:
         run: |
           cargo xtask smoke
           cargo xtask test
+          cargo xtask session-test
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -39,4 +40,5 @@ jobs:
             target/brizna/normal/brizna.iso
             target/brizna/normal/serial.log
             target/brizna/guest-test/serial.log
+            target/brizna/session-test/*/*.log
           if-no-files-found: warn

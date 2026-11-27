@@ -57,3 +57,21 @@ name = "heartbeat"
 path = "src/bin/heartbeat.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "registry"
+path = "src/bin/registry.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "shell"
+path = "src/bin/shell.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "counter"
+path = "src/bin/counter.rs"
+test = false
+bench = false

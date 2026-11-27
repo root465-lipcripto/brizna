@@ -3,7 +3,8 @@
 
 use libbrizna::{
     abi::{self, QUEUE_DEPTH, call, error, rights},
-    close, duplicate, endpoint, exit, receive, send, spawn, syscall, write,
+    cancel_receive, clock, close, duplicate, endpoint, exit, receive, receive_for, send, spawn,
+    syscall, write,
 };
 
 #[unsafe(no_mangle)]
@@ -61,11 +62,35 @@ extern "C" fn _start(
     send(request, 12, 123).unwrap();
     let second = receive(reply, true).unwrap();
     assert_eq!((second.sender, second.tag, second.value), (child, 13, 124));
+    let started = clock();
+    assert_eq!(receive_for(reply, 2), Err(error::TIMED_OUT));
+    assert!(clock() >= started + 2);
+    let no_cancel = duplicate(request, rights::SEND).unwrap();
+    assert_eq!(cancel_receive(no_cancel, child), Err(error::DENIED));
+    close(no_cancel).unwrap();
+    let deadline = clock() + 40;
+    loop {
+        match cancel_receive(request, child) {
+            Ok(()) => break,
+            Err(error::AGAIN) if clock() < deadline => {
+                syscall(call::YIELD, 0, 0, 0);
+            }
+            result => panic!("cancellation failed: {:?}", result),
+        }
+    }
+    let cancelled = receive_for(reply, 40).unwrap();
+    assert_eq!(
+        (cancelled.sender, cancelled.tag, cancelled.value),
+        (child, 14, 0)
+    );
     close(request).unwrap();
     close(reply).unwrap();
     let _ = write("capability-checked IPC round trip passed");
     ramfs_round_trip(ramfs);
     run_supervisor(supervisor, service, heartbeat);
+    if test == 0 {
+        session(service);
+    }
     exit(0)
 }
 
@@ -124,6 +149,65 @@ fn run_supervisor(supervisor: u64, service: u64, heartbeat: u64) {
     );
     close(outcome).unwrap();
     let _ = write("supervisor recovery sequence passed");
+}
+
+fn session(echo: u64) -> ! {
+    use abi::bootstrap::*;
+    use libbrizna::{boot_handle, monitor_endpoint, spawn_monitored};
+    let request = endpoint().unwrap();
+    let reply = endpoint().unwrap();
+    let notice = monitor_endpoint().unwrap();
+    let registry_program = boot_handle(REGISTRY).unwrap();
+    let counter = boot_handle(COUNTER).unwrap();
+    let register = || {
+        spawn_monitored(
+            registry_program,
+            &[
+                (request, rights::RECEIVE),
+                (reply, rights::SEND),
+                (echo, rights::SPAWN),
+                (counter, rights::SPAWN),
+            ],
+            notice,
+        )
+    };
+    let mut registry = Some(register().unwrap());
+    let shell = spawn_monitored(
+        boot_handle(SHELL).unwrap(),
+        &[
+            (request, rights::SEND),
+            (reply, rights::RECEIVE),
+            (boot_handle(CONSOLE).unwrap(), rights::READ | rights::WRITE),
+            (boot_handle(DISK).unwrap(), rights::READ | rights::WRITE),
+        ],
+        notice,
+    )
+    .unwrap();
+    let mut shell_running = true;
+    let mut restart = true;
+    loop {
+        let stopped = receive(notice, true).unwrap();
+        assert_eq!(stopped.sender, 0);
+        if stopped.value == shell {
+            shell_running = false;
+            let _ = write(if stopped.tag == abi::lifecycle::EXIT {
+                "interactive shell exited"
+            } else {
+                "interactive shell stopped with an error"
+            });
+        } else if registry == Some(stopped.value) {
+            registry = if restart { register().ok() } else { None };
+            restart = false;
+            let _ = write(if registry.is_some() {
+                "init restarted the registry with default services"
+            } else {
+                "init left the registry offline"
+            });
+        }
+        if !shell_running && registry.is_none() {
+            exit(0);
+        }
+    }
 }
 
 #[panic_handler]

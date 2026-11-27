@@ -7,13 +7,20 @@ use libbrizna::{abi::service, exit, receive, send};
 extern "C" fn _start(request: u64, reply: u64) -> ! {
     loop {
         let message = receive(request, true).unwrap();
-        match message.tag {
-            service::PING => send(reply, service::PONG, message.value + 1).unwrap(),
+        let correlation = message.tag & !0xff;
+        match message.tag & 0xff {
+            service::PING => send(
+                reply,
+                correlation | service::PONG,
+                message.value.wrapping_add(1),
+            )
+            .unwrap(),
             service::FAIL => {
                 // SAFETY: a deliberate guest-only fixture. The process must
                 // terminate through the CPU's invalid opcode exception.
                 unsafe { core::arch::asm!("ud2", options(noreturn)) }
             }
+            service::STOP => exit(0),
             _ => exit(2),
         }
     }

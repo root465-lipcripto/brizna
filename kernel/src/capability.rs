@@ -4,6 +4,13 @@ use brizna_abi::{error, rights};
 pub enum Object {
     Endpoint(usize),
     Program(Program),
+    Device(Device),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Console,
+    Disk,
 }
 
 #[derive(Clone, Copy)]
@@ -13,6 +20,9 @@ pub enum Program {
     Supervisor,
     Service,
     Heartbeat,
+    Registry,
+    Shell,
+    Counter,
 }
 
 impl Program {
@@ -23,6 +33,9 @@ impl Program {
             Self::Supervisor => "supervisor",
             Self::Service => "service",
             Self::Heartbeat => "heartbeat",
+            Self::Registry => "registry",
+            Self::Shell => "shell",
+            Self::Counter => "counter",
         }
     }
 }
@@ -61,6 +74,13 @@ impl Capability {
         }
     }
 
+    pub fn device(self, device: Device, right: u64) -> Result<(), i64> {
+        if !matches!(self.object, Object::Device(actual) if actual == device) {
+            return Err(error::WRONG_TYPE);
+        }
+        self.with_right(right).map(drop)
+    }
+
     pub fn program(self) -> Result<Program, i64> {
         match self.object {
             Object::Program(program) => Ok(program),
@@ -69,7 +89,7 @@ impl Capability {
     }
 }
 
-const SLOTS: usize = 12;
+const SLOTS: usize = 24;
 
 pub struct Table([Option<(u64, Capability)>; SLOTS]);
 

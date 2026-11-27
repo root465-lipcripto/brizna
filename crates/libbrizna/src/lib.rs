@@ -56,9 +56,24 @@ pub fn send(endpoint: u64, tag: u64, value: u64) -> Result<(), i64> {
 
 #[cfg(target_os = "none")]
 pub fn receive(endpoint: u64, block: bool) -> Result<abi::Message, i64> {
+    receive_mode(call::RECEIVE, endpoint, u64::from(block))
+}
+
+#[cfg(target_os = "none")]
+pub fn receive_for(endpoint: u64, ticks: u64) -> Result<abi::Message, i64> {
+    receive_mode(call::RECEIVE_UNTIL, endpoint, clock().saturating_add(ticks))
+}
+
+#[cfg(target_os = "none")]
+pub fn cancel_receive(endpoint: u64, pid: u64) -> Result<(), i64> {
+    handle_result(syscall(call::CANCEL_RECEIVE, endpoint, pid, 0)).map(drop)
+}
+
+#[cfg(target_os = "none")]
+fn receive_mode(call: u64, endpoint: u64, mode: u64) -> Result<abi::Message, i64> {
     let mut words = [0u64; 3];
     let pointer = words.as_mut_ptr() as u64;
-    handle_result(syscall(call::RECEIVE, endpoint, pointer, u64::from(block)))?;
+    handle_result(syscall(call, endpoint, pointer, mode))?;
     Ok(abi::Message {
         sender: words[0],
         tag: words[1],
@@ -103,4 +118,62 @@ pub fn spawn_monitored(program: u64, grants: &[(u64, u64)], monitor: u64) -> Res
 #[cfg(target_os = "none")]
 fn handle_result(value: i64) -> Result<u64, i64> {
     u64::try_from(value).map_err(|_| value)
+}
+
+#[cfg(target_os = "none")]
+pub fn boot_handle(index: usize) -> Result<u64, i64> {
+    handle_result(syscall(call::BOOT_HANDLE, index as u64, 0, 0))
+}
+
+#[cfg(target_os = "none")]
+pub fn console_read(handle: u64) -> Result<u8, i64> {
+    handle_result(syscall(call::CONSOLE_READ, handle, 0, 0)).map(|value| value as u8)
+}
+
+#[cfg(target_os = "none")]
+pub fn console_write(handle: u64, bytes: &[u8]) -> Result<(), i64> {
+    for chunk in bytes.chunks(abi::TEXT_LIMIT) {
+        handle_result(syscall(
+            call::CONSOLE_WRITE,
+            handle,
+            chunk.as_ptr() as u64,
+            chunk.len() as u64,
+        ))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "none")]
+pub fn console_ready(handle: u64) -> Result<(), i64> {
+    handle_result(syscall(call::CONSOLE_READY, handle, 0, 0)).map(drop)
+}
+
+#[cfg(target_os = "none")]
+pub fn block_read(
+    handle: u64,
+    sector: u64,
+    data: &mut [u8; abi::storage::SECTOR_BYTES],
+) -> Result<(), i64> {
+    handle_result(syscall(
+        call::BLOCK_READ,
+        handle,
+        sector,
+        data.as_mut_ptr() as u64,
+    ))
+    .map(drop)
+}
+
+#[cfg(target_os = "none")]
+pub fn block_write(
+    handle: u64,
+    sector: u64,
+    data: &[u8; abi::storage::SECTOR_BYTES],
+) -> Result<(), i64> {
+    handle_result(syscall(
+        call::BLOCK_WRITE,
+        handle,
+        sector,
+        data.as_ptr() as u64,
+    ))
+    .map(drop)
 }

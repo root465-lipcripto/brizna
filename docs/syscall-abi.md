@@ -43,3 +43,19 @@ before spawning.
 Lifecycle messages have sender zero, the child PID in the value, and a
 tag of 0x100 plus the low eight exit-status bits on normal exit, or 0x200
 plus the x86 exception vector on a fault.
+
+## Deadlines and devices
+
+The new calls are additive to ABI version 1. Status values −110 and −125
+mean deadline expired and cancelled, respectively.
+
+| Number | Name | Arguments | Result |
+| --- | --- | --- | --- |
+| 11 | Receive until | endpoint, destination, absolute tick | 0 or timeout |
+| 12 | Cancel receive | endpoint, waiting PID | 0 or −11 when no matching wait |
+| 13 | Boot handle | init catalog slot | capability for the init process |
+| 14 | Console read | console capability | byte or −11 |
+| 15 | Console write | console capability, pointer, length | bytes accepted |
+| 16 | Console ready | console capability | publishes one normal-boot marker |
+| 17 | Block read | disk capability, sector, destination | 0 after one sector |
+| 18 | Block write | disk capability, sector, source | 0 after one sector and flush |

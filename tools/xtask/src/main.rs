@@ -1,3 +1,4 @@
+mod session;
 mod trace;
 
 use std::{
@@ -20,6 +21,7 @@ const BOOT_TESTS: &[&str] = &[
     "memory.frames",
     "memory.heap",
     "memory.paging",
+    "memory.kernel_guards",
     "scheduler.preemption",
     "user.syscall",
     "user.isolation",
@@ -27,6 +29,8 @@ const BOOT_TESTS: &[&str] = &[
     "ipc.exchange",
     "ipc.capabilities",
     "ipc.blocking",
+    "ipc.deadline",
+    "ipc.cancel",
     "user.ramfs",
     "recovery.fault_notification",
     "recovery.restart",
@@ -315,6 +319,9 @@ impl Project {
     fn run(&self, debug: bool) -> Result<()> {
         let image = self.image(false)?;
         let mut qemu = self.qemu(&image)?;
+        let disk = self.root.join(".local/storage.img");
+        session::persistent_disk(&disk)?;
+        session::attach(&mut qemu, &disk);
         qemu.args(["-serial", "stdio"]);
         if debug {
             qemu.args(["-S", "-gdb", "tcp:127.0.0.1:1234"]);
@@ -421,7 +428,15 @@ fn program_names(test: bool) -> impl Iterator<Item = &'static str> {
         "heartbeat",
     ]
     .into_iter()
-    .chain(["worker", "probe"].into_iter().filter(move |_| test))
+    .chain(
+        if test {
+            ["worker", "probe", ""]
+        } else {
+            ["registry", "shell", "counter"]
+        }
+        .into_iter()
+        .filter(|name| !name.is_empty()),
+    )
 }
 
 fn validate(log: &str, code: Option<i32>, expected: &[&str]) -> Result<()> {
@@ -489,6 +504,7 @@ fn main() -> Result<()> {
         Some("debug") => project.run(true),
         Some("test") => project.test(),
         Some("smoke") => project.smoke(),
+        Some("session-test") => session::test(&project),
         Some("trace") => {
             let path = args
                 .next()
@@ -506,7 +522,10 @@ fn main() -> Result<()> {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         },
-        _ => Err("usage: cargo xtask <doctor|build|image|run|debug|test|smoke|trace|clean>".into()),
+        _ => Err(
+            "usage: cargo xtask <doctor|build|image|run|debug|test|smoke|session-test|trace|clean>"
+                .into(),
+        ),
     }
 }
 

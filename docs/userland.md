@@ -14,4 +14,6 @@ payload. The service handles create, lookup, read, write, list and remove
 with explicit status replies. Init exercises all six operations and the
 full-table case. Data is volatile and tied to the service process.
 
-Interactive console input and a user shell are future work.
+The normal image also starts the [serial shell and file store](console-storage.md)
+and the [service registry](registry.md). They are separate from the early
+RAMFS and service recovery fixtures.
