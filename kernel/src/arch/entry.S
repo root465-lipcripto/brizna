@@ -29,8 +29,9 @@ brizna_vector_\n:
     vector \n, 1
 .endr
 
-.global brizna_vector_32, brizna_vector_129, brizna_vector_255
+.global brizna_vector_32, brizna_vector_128, brizna_vector_129, brizna_vector_255
 vector 32
+vector 128
 vector 129
 vector 255
 

@@ -13,13 +13,17 @@ user-space services.
 The kernel boots through Limine under QEMU/OVMF, validates the firmware
 memory map, initializes COM1 and installs its own GDT, IDT and TSS. The
 guest test build exercises a real CPU breakpoint exception. Brizna owns
-physical frames, a mapped kernel heap and private lower-half page tables. User-mode
-execution, IPC, capabilities and recovery are roadmap milestones.
+physical frames, a mapped kernel heap and private lower-half page tables.
+A timer preempts separate static ELF processes in Ring 3. User code can
+enter the kernel through a versioned interrupt ABI. IPC, capabilities and
+service recovery are later milestones.
 
 ```mermaid
 flowchart LR
     OVMF --> Limine --> Kernel["Ring 0 · Brizna"]
     Kernel --> Tables["GDT · IDT · TSS"]
+    Kernel --> Scheduler["APIC scheduler"]
+    Scheduler --> Init["Ring 3 · init ELF"]
     Kernel --> Serial["COM1"]
     Serial --> QEMU["QEMU serial capture"]
 ```
@@ -48,6 +52,7 @@ Use Ctrl+C to stop an interactive QEMU run. The
 
 - [Boot sequence](docs/boot.md)
 - [Memory ownership and paging](docs/memory.md)
+- [Scheduler](docs/scheduler.md), [process model](docs/process-model.md) and [syscall ABI](docs/syscall-abi.md)
 - [Architecture sources](docs/research.md)
 - [Kernel invariants](docs/safety-invariants.md)
 - [Roadmap](ROADMAP.md) and [changelog](CHANGELOG.md)

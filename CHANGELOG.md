@@ -6,3 +6,4 @@
 - Added x86-64 descriptor tables, exception stubs and a QEMU test harness.
 - Added physical frame ownership, private paging roots and a mapped kernel heap.
 - Added periodic local-APIC scheduling of independently stacked kernel tasks.
+- Added static ELF loading, Ring 3 preemption, syscall entry and per-process faults.

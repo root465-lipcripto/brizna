@@ -85,6 +85,38 @@ struct Loader {
     version: *const core::ffi::c_char,
 }
 
+#[repr(C)]
+struct File {
+    revision: u64,
+    address: *const u8,
+    size: u64,
+    path: *const core::ffi::c_char,
+    name: *const core::ffi::c_char,
+}
+
+pub fn program(name: &str) -> &'static [u8] {
+    let response = MODULES.get().expect("missing Limine module response");
+    let mut result = None;
+    for &module in response.pointers(64) {
+        assert!(
+            !module.is_null() && module.is_aligned(),
+            "invalid module pointer"
+        );
+        // SAFETY: this is the retained prefix of a trusted Limine file descriptor.
+        let module = unsafe { &*module };
+        assert!(!module.name.is_null(), "module has no name");
+        // SAFETY: the module string is retained, NUL-terminated boot data.
+        if unsafe { CStr::from_ptr(module.name) }.to_bytes() == name.as_bytes() {
+            let length = module.size as usize;
+            assert!((1..=4 * 1024 * 1024).contains(&length) && !module.address.is_null());
+            assert!(result.is_none(), "duplicate program {name}");
+            // SAFETY: trusted Limine supplies this mapped, reserved module storage.
+            result = Some(unsafe { slice::from_raw_parts(module.address, length) });
+        }
+    }
+    result.unwrap_or_else(|| panic!("missing program {name}"))
+}
+
 #[used]
 #[unsafe(link_section = ".limine_requests_start")]
 static START: [u64; 4] = [
@@ -122,7 +154,7 @@ static FRAMEBUFFER: Request<Array<()>> =
     Request::new([0x9d58_27dc_d881_dd75, 0xa314_8604_f6fa_b11b], ());
 #[used]
 #[unsafe(link_section = ".limine_requests")]
-static MODULES: Request<Array<()>> =
+static MODULES: Request<Array<File>> =
     Request::new([0x3e7e_2797_02be_32af, 0xca1c_4f3b_d128_0cee], ());
 #[used]
 #[unsafe(link_section = ".limine_requests")]

@@ -19,3 +19,12 @@
 - The supervisor heap has dedicated backing frames and page-table branches.
   A heap token moves into the allocator on free, and no heap mutation occurs
   concurrently with an interrupt path.
+
+- User ELF bytes come from retained Limine modules. Occupied image pages
+  are mapped with immutable initial modes, written only through owned
+  physical frames during load, and released on partial failure.
+- The selected process stack and saved frame stay mapped when CR3 switches.
+  No floating-point or SIMD context is live. CR0.TS and the bare-metal
+  target's integer calling convention enforce this initial restriction.
+- Bounded debug writes copy page by page into kernel storage. Kernel
+  logging owns all message markers and escapes user control characters.

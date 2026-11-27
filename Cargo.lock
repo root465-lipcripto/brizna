@@ -5,6 +5,32 @@ version = 4
 [[package]]
 name = "brizna"
 version = "0.0.1"
+dependencies = [
+ "brizna-abi",
+ "brizna-elf",
+]
+
+[[package]]
+name = "brizna-abi"
+version = "0.0.1"
+
+[[package]]
+name = "brizna-elf"
+version = "0.0.1"
+
+[[package]]
+name = "brizna-user"
+version = "0.0.1"
+dependencies = [
+ "libbrizna",
+]
+
+[[package]]
+name = "libbrizna"
+version = "0.0.1"
+dependencies = [
+ "brizna-abi",
+]
 
 [[package]]
 name = "xtask"

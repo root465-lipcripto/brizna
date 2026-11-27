@@ -96,6 +96,7 @@ unsafe extern "C" {
     static brizna_vectors: [usize; 32];
     fn brizna_unexpected();
     fn brizna_vector_32();
+    fn brizna_vector_128();
     fn brizna_vector_129();
     fn brizna_vector_255();
     fn brizna_load_gdt(gdt: *const TablePointer, code: u64, data: u64, tss: u16);
@@ -153,6 +154,13 @@ pub fn init() {
                 brizna_vector_129 as *const () as usize,
                 0,
                 0,
+            ));
+        entries
+            .add(brizna_abi::VECTOR as usize)
+            .write(Gate::interrupt(
+                brizna_vector_128 as *const () as usize,
+                0,
+                3,
             ));
         entries.add(255).write(Gate::interrupt(
             brizna_vector_255 as *const () as usize,
@@ -245,15 +253,20 @@ impl Context {
         }
     }
 
-    pub fn kernel(rip: u64, rsp: u64) -> Self {
+    pub fn user(rip: u64, rsp: u64, argument: u64) -> Self {
         Self {
             rip,
             rsp,
-            cs: u64::from(KERNEL_CODE),
-            ss: u64::from(KERNEL_DATA),
+            rdi: argument,
+            cs: 0x23,
+            ss: 0x1b,
             rflags: 0x202,
             ..Self::empty()
         }
+    }
+
+    pub fn is_user(&self) -> bool {
+        self.cs & 3 == 3
     }
 }
 
@@ -266,6 +279,7 @@ extern "C" fn brizna_interrupt(frame: &mut Context) -> *mut Context {
     }
     if frame.vector == u64::from(timer::VECTOR)
         || frame.vector == u64::from(crate::scheduler::START_VECTOR)
+        || (frame.is_user() && frame.vector != 255 && !matches!(frame.vector, 2 | 8 | 18))
     {
         return crate::scheduler::interrupt(frame);
     }
@@ -342,4 +356,39 @@ pub fn enable_page_protection() {
     cr0 |= 1 << 16;
     // SAFETY: supervisor writes must honor read-only page mappings. Preserve other CR0 bits.
     unsafe { asm!("mov cr0, {}", in(reg) cr0, options(nostack, preserves_flags)) };
+}
+
+pub fn kernel_stack(top: u64) {
+    assert!(top.is_multiple_of(16));
+    // SAFETY: the caller supplies the selected process's permanently mapped
+    // kernel stack. IF is off and no other CPU can use this TSS.
+    unsafe {
+        addr_of_mut!((*addr_of_mut!(TSS)).rsp)
+            .cast::<u64>()
+            .write_unaligned(top)
+    };
+}
+
+pub fn fault_address() -> u64 {
+    let address: u64;
+    // SAFETY: architectural CR2 read in Ring 0.
+    unsafe { asm!("mov {}, cr2", out(reg) address, options(nomem, nostack, preserves_flags)) };
+    address
+}
+
+pub fn disable_float() {
+    let mut cr0: u64;
+    // SAFETY: setting TS prevents x87/SIMD use without saving unscheduled FP state.
+    unsafe {
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        asm!("mov cr0, {}", in(reg) cr0 | (1 << 3), options(nostack, preserves_flags));
+    }
+}
+
+pub fn idle() -> ! {
+    loop {
+        // SAFETY: the IDT and timer are installed. STI's interrupt shadow
+        // defers the next maskable interrupt until HLT executes.
+        unsafe { asm!("sti", "hlt", "cli", options(nostack)) };
+    }
 }

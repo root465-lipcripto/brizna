@@ -1,11 +1,11 @@
 # Scheduler
 
 A periodic local-APIC interrupt saves the interrupted integer register
-context and selects the next runnable task in round-robin order. The timer
-count is defined in APIC ticks. It is not calibrated as a wall clock.
-The interrupt gate masks reentrancy while dispatching. Each bootstrap
-worker has its own kernel stack.
+context and selects the next runnable process in round-robin order. The
+timer count is defined in APIC ticks. The interrupt gate masks reentrancy
+while dispatching. A yield uses the same selection rule as a timer.
 
-The scheduler guest test samples two CPU-bound kernel tasks that never
-yield. It verifies that both received multiple timer interrupts and made
-progress before returning to the saved bootstrap context.
+The guest suite samples R12 from two separately loaded CPU-bound user
+processes. Their entire loops increment R12 and pause. Each process
+must show repeated progress across timer interrupts and after user
+isolation faults, with no voluntary yield in either loop.

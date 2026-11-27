@@ -33,8 +33,8 @@ extern "C" fn _start() -> ! {
         arch::probe_exception();
         test_pass("boot.breakpoint");
     }
-    let mut memory = memory::Memory::init(&boot);
-    scheduler::run(&mut memory);
+    let memory = memory::Memory::init(&boot);
+    scheduler::run(memory);
     log!("BOOT ready");
     test_pass("boot.ready");
     #[cfg(feature = "guest-test")]
@@ -42,7 +42,7 @@ extern "C" fn _start() -> ! {
         log!("BRIZNA DONE");
         arch::out8(0xf4, 0x10);
     }
-    arch::halt()
+    arch::idle()
 }
 
 fn test_pass(_id: &str) {

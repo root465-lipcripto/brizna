@@ -14,3 +14,7 @@ bench = false
 
 [features]
 guest-test = []
+
+[dependencies]
+brizna-abi = { path = "../crates/abi" }
+brizna-elf = { path = "../crates/elf" }

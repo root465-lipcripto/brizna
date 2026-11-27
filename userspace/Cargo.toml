@@ -1,0 +1,29 @@
+[package]
+name = "brizna-user"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+autobins = false
+
+[dependencies]
+libbrizna = { path = "../crates/libbrizna" }
+
+[[bin]]
+name = "init"
+path = "src/bin/init.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "worker"
+path = "src/bin/worker.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "probe"
+path = "src/bin/probe.rs"
+test = false
+bench = false

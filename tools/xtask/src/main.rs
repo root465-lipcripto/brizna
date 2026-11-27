@@ -19,6 +19,9 @@ const BOOT_TESTS: &[&str] = &[
     "memory.heap",
     "memory.paging",
     "scheduler.preemption",
+    "user.syscall",
+    "user.isolation",
+    "user.cleanup",
     "boot.ready",
 ];
 
@@ -91,6 +94,24 @@ impl Project {
             cargo.args(["--features", "guest-test"]);
         }
         checked(&mut cargo)?;
+        let mut users = Command::new(env!("CARGO"));
+        users.current_dir(&self.root).args([
+            "build",
+            "--locked",
+            "--release",
+            "--target",
+            "x86_64-unknown-none",
+            "-p",
+            "brizna-user",
+        ]);
+        users.arg("--target-dir").arg(&build_dir);
+        checked(&mut users)?;
+        for name in program_names(test) {
+            fs::copy(
+                build_dir.join("x86_64-unknown-none/release").join(name),
+                artifact_dir.join(format!("{name}.elf")),
+            )?;
+        }
         let elf = artifact_dir.join("brizna.elf");
         fs::copy(build_dir.join("x86_64-unknown-none/release/brizna"), &elf)?;
         Ok(elf)
@@ -151,10 +172,19 @@ impl Project {
         let tree = artifact_dir.join("iso-root");
         fs::create_dir_all(tree.join("boot/limine"))?;
         fs::copy(&elf, tree.join("boot/brizna.elf"))?;
-        fs::copy(
-            self.root.join("boot/limine.conf"),
-            tree.join("boot/limine/limine.conf"),
-        )?;
+        let mut config = fs::read_to_string(self.root.join("boot/limine.conf"))?;
+        for name in program_names(test) {
+            use std::fmt::Write as _;
+            fs::copy(
+                artifact_dir.join(format!("{name}.elf")),
+                tree.join(format!("boot/{name}.elf")),
+            )?;
+            writeln!(
+                config,
+                "    module_path: boot():/boot/{name}.elf\n    module_string: {name}"
+            )?;
+        }
+        fs::write(tree.join("boot/limine/limine.conf"), config)?;
         fs::copy(
             loader.join("limine-uefi-cd.bin"),
             tree.join("boot/limine/limine-uefi-cd.bin"),
@@ -296,6 +326,12 @@ impl Project {
         println!("{} guest assertions passed", BOOT_TESTS.len());
         Ok(())
     }
+}
+
+fn program_names(test: bool) -> impl Iterator<Item = &'static str> {
+    ["init"]
+        .into_iter()
+        .chain(["worker", "probe"].into_iter().filter(move |_| test))
 }
 
 fn validate(log: &str, code: Option<i32>, expected: &[&str]) -> Result<()> {

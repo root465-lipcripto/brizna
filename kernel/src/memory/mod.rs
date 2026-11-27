@@ -30,6 +30,20 @@ pub enum Error {
     Exhausted,
 }
 
+pub enum LoadError {
+    Elf(brizna_elf::Error),
+    Memory(Error),
+}
+
+impl core::fmt::Debug for LoadError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Elf(error) => f.debug_tuple("ELF").field(error).finish(),
+            Self::Memory(error) => f.debug_tuple("memory").field(error).finish(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Read,
@@ -316,6 +330,112 @@ impl Memory {
             }
         }
         self.release(frame);
+    }
+
+    pub fn activate(&self, space: Option<&AddressSpace>) {
+        let root = space.map_or(self.kernel_root, |space| space.root);
+        if current_root() != root {
+            // SAFETY: every managed root permanently maps the live kernel and stack.
+            unsafe { switch_root(root) };
+        }
+    }
+
+    pub fn stats(&self) -> (usize, usize) {
+        self.frames.stats()
+    }
+
+    pub fn load_image(&mut self, bytes: &[u8]) -> Result<(AddressSpace, u64), LoadError> {
+        let image = brizna_elf::Image::parse(bytes).map_err(LoadError::Elf)?;
+        let space = self.create_space().map_err(LoadError::Memory)?;
+        let result = (|| {
+            use brizna_elf::Protection;
+            for segment in image.segments() {
+                let access = match segment.protection {
+                    Protection::Read => Access::Read,
+                    Protection::Write => Access::Write,
+                    Protection::Execute => Access::Execute,
+                };
+                for page in (segment.base..segment.end).step_by(PAGE as usize) {
+                    self.map(&space, page, access)?;
+                }
+                // Initial data is written through the HHDM while this root is
+                // inactive. The user mapping already has its final permissions.
+                for (index, chunk) in segment.bytes.chunks(PAGE as usize).enumerate() {
+                    let address = segment.base + index as u64 * PAGE;
+                    let physical = self.translate(&space, address, Access::Read)?;
+                    // SAFETY: the map owns this fresh page. ELF bounds ensure that
+                    // this chunk fits and its source is a distinct retained module.
+                    unsafe {
+                        copy_nonoverlapping(
+                            chunk.as_ptr(),
+                            self.table(physical).cast(),
+                            chunk.len(),
+                        )
+                    };
+                }
+            }
+            use brizna_abi::{STACK_PAGES, STACK_TOP};
+            for page in (STACK_TOP - STACK_PAGES * PAGE..STACK_TOP).step_by(PAGE as usize) {
+                self.map(&space, page, Access::Write)?;
+            }
+            Ok::<(), Error>(())
+        })();
+        if let Err(error) = result {
+            self.destroy_space(space);
+            return Err(LoadError::Memory(error));
+        }
+        Ok((space, image.entry))
+    }
+
+    pub fn copy_from_user(
+        &self,
+        space: &AddressSpace,
+        address: u64,
+        output: &mut [u8],
+    ) -> Result<(), Error> {
+        self.copy_user(
+            space,
+            address,
+            output.len(),
+            Access::Read,
+            |physical, offset, len| {
+                // SAFETY: the checked user frame is mapped in the HHDM, and
+                // the kernel output is distinct and large enough for this chunk.
+                unsafe {
+                    copy_nonoverlapping(
+                        self.table(physical).cast(),
+                        output.as_mut_ptr().add(offset),
+                        len,
+                    )
+                };
+            },
+        )
+    }
+
+    fn copy_user(
+        &self,
+        space: &AddressSpace,
+        address: u64,
+        length: usize,
+        access: Access,
+        mut copy: impl FnMut(u64, usize, usize),
+    ) -> Result<(), Error> {
+        if length == 0 {
+            return Ok(());
+        }
+        let end = address.checked_add(length as u64).ok_or(Error::Address)?;
+        if address < PAGE || end > USER_END {
+            return Err(Error::Address);
+        }
+        let mut offset = 0;
+        while offset < length {
+            let virtual_address = address + offset as u64;
+            let physical = self.translate(space, virtual_address, access)?;
+            let chunk = ((PAGE - virtual_address % PAGE) as usize).min(length - offset);
+            copy(physical, offset, chunk);
+            offset += chunk;
+        }
+        Ok(())
     }
 
     fn probe_spaces(&mut self) {
